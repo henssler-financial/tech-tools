@@ -33,7 +33,7 @@ CONTRACT = json.loads((PLUGIN / "contracts" / "operating-contract.json").read_te
 SCOPE_MATRIX = json.loads((PLUGIN / "contracts" / "scope-matrix.json").read_text())
 SID = "74161b4f-155d-4830-844d-2a66eac9c32b"
 FULL = ["research", "theory", "test", "validate", "implement", "verify", "docs", "done"]
-HOOK_ONLY = ["hook_init", "hook_note_read", "hook_capture_red", "hook_capture_green", "hook_grant", "hook_waive", "hook_note_verified", "hook_note_dispatch"]
+HOOK_ONLY = ["hook_init", "hook_note_read", "hook_capture_red", "hook_capture_green", "hook_grant", "hook_waive", "hook_note_verified", "hook_note_dispatch", "hook_note_code", "hook_widen"]
 
 
 class Base(unittest.TestCase):
@@ -839,8 +839,8 @@ class FailClosedTests(Base):
         self.report_file()
         rc, out, err = self.cli("status")
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("pending=artifact met: run atlas_phase.py advance --session " + SID, out)
-        self.assertIn("fix=atlas_phase.py advance --session " + SID, out)
+        self.assertIn("pending=artifact met: the ledger moves on by itself at your next edit or reply", out)
+        self.assertIn("fix=none", out)
 
 
 class DefectTests(Base):

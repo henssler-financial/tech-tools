@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { claudeCall } from "./claude-shape.ts";
-import { registerHooks } from "./hooks.ts";
+import { claudeCall, skillRead } from "./claude-shape.ts";
+import { isPackageChild, leadEnded, leadStarted } from "./child.ts";
+import { registerGates, registerHooks } from "./hooks.ts";
+import { Transcript } from "./transcript.ts";
 
 const FAKE = `import json, os, sys, time
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
@@ -31,6 +33,7 @@ let plugins: string;
 let handlers: Record<string, (event: any, ctx: any) => any>;
 let ctx: any;
 let branch: any[];
+let sent: any[];
 
 const behave = (b: object) => writeFileSync(join(plugins, "behaviour.json"), JSON.stringify(b));
 const log = (): { tag: string; payload: any; env: any }[] =>
@@ -44,7 +47,7 @@ const put = (path: string, text: string) => {
 };
 const load = () => {
 	handlers = {};
-	registerHooks({ on: (e: string, h: any) => (handlers[e] = h), appendEntry: (customType: string, data: any) => branch?.push({ type: "custom", customType, data, id: `c${branch.length}` }) } as any, plugins);
+	registerHooks({ on: (e: string, h: any) => (handlers[e] = h), sendMessage: (message: any, options: any) => sent.push([message, options]), appendEntry: (customType: string, data: any) => branch?.push({ type: "custom", customType, data, id: `c${branch.length}` }) } as any, plugins);
 };
 
 beforeEach(() => {
@@ -69,6 +72,7 @@ beforeEach(() => {
 	put("programmer/.keep", "");
 	process.env.ATLAS_HOME = join(plugins, "home");
 	branch = [];
+	sent = [];
 	ctx = { cwd: plugins, hasUI: false, sessionManager: { getSessionId: () => "sid-1", getSessionFile: () => "/s.jsonl", getBranch: () => branch } };
 	delete process.env.ATLAS_PI_WORKER;
 	load();
@@ -142,7 +146,18 @@ test("Pi tool names map to Claude names", () => {
 		expect(name(pi!)).toBe(claude!);
 	expect(claudeCall("read", { path: "a" }, "/w", plugins).tool_input.file_path).toBe("/w/a");
 	expect(name("mcp__ninjaone__ninjaone_status")).toBe("mcp__plugin_armada_ninjaone__ninjaone_status");
-	expect(name("mcp__lean-ctx__ctx_read")).toBe("mcp__lean-ctx__ctx_read");
+	expect(name("mcp__lean_ctx__ctx_shell")).toBe("mcp__lean-ctx__ctx_shell");
+	expect(name("ctx_execute")).toBe("mcp__plugin_context-mode_context-mode__ctx_execute");
+	expect(name("ctx_batch")).toBe("mcp__plugin_context-mode_context-mode__ctx_batch_execute");
+	expect(name("bg_run")).toBe("bg_run"); // only the gates before a call see it as Bash: its start is not a finished run
+});
+
+test("a skill opened with pi-better-skills-tool counts as loaded, like a read of its SKILL.md", () => {
+	const file = join(plugins, "atlas", "skills", "atlas-plan", "SKILL.md");
+	put("atlas/skills/atlas-plan/SKILL.md", "x");
+	expect(skillRead("read", { path: file }, "/w", plugins)).toBe("atlas:atlas-plan");
+	expect(skillRead("skills", { command: "read atlas-plan" }, "/w", plugins)).toBe("atlas:atlas-plan");
+	for (const command of [undefined, "list", "read docx"]) expect(skillRead("skills", { command }, "/w", plugins)).toBeUndefined();
 });
 
 test("several edits reach the hooks as MultiEdit with all of them", () => {
@@ -308,6 +323,12 @@ test("a failing command reaches the hooks in Claude's form, exit code first", as
 	expect(log().find((r) => r.tag === "fail")!.payload.error).toBe("Exit code 3\n1 failed");
 });
 
+test("notes another package adds below the exit line do not hide it", async () => {
+	const content = ["1 failed\n\nCommand exited with code 3", "a.pyc unconfirmed"].map((text) => ({ type: "text", text }));
+	await handlers.tool_result!({ toolName: "bash", toolCallId: "c1", input: { command: "t" }, content, isError: true }, ctx);
+	expect(log().find((r) => r.tag === "fail")!.payload.error).toBe("Exit code 3\n1 failed\na.pyc unconfirmed");
+});
+
 test("opening a SKILL.md counts as using that skill, and /skill:name arrives as Claude's command", async () => {
 	put("atlas/skills/plan/SKILL.md", "x");
 	const hooks = JSON.parse(readFileSync(join(plugins, "atlas/hooks/hooks.json"), "utf8"));
@@ -371,4 +392,165 @@ test("a skill file reads with real paths, unless the project is the plugin sourc
 	expect((await read(elsewhere)).content[0].text).toBe(`run ${join(plugins, "atlas")}/x and ${join(plugins, "atlas/skills/plan")}/y`);
 	expect((await read(plugins))?.content[0].text ?? text).toBe(text);
 	rmSync(elsewhere, { recursive: true });
+});
+
+test("a call made by a script is gated, and its context goes up to the caller's result", async () => {
+	behave({ pre: { out: { hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "no" } } } });
+	const nested = { toolName: "bash", toolCallId: "c1/1", parentToolCallId: "c1", input: { command: "ls" } };
+	expect(await handlers.tool_call!(nested, ctx)).toEqual({ block: true, reason: "no" });
+	behave({ pre: context("pre"), prompt: context("steer") });
+	await handlers.input!({ text: "wait", source: "interactive", streamingBehavior: "steer" }, ctx);
+	await handlers.tool_call!(nested, ctx);
+	// the script's data stays clean, and the owner's steered context is not spent on it
+	expect(await handlers.tool_result!({ ...nested, content: [{ type: "text", text: "out" }], isError: false }, ctx)).toBeUndefined();
+	behave({});
+	const text = (await result("codemode", {}))!.content.map((c: any) => c.text).join("\n");
+	expect(text).toContain("pre-context");
+	expect(text).toContain("steer-context");
+});
+
+test("a call made by a script tells the hooks which script, so the inline limit counts the script once", async () => {
+	const nested = { toolName: "bash", toolCallId: "c1/1", parentToolCallId: "c1", input: { command: "ls" } };
+	await handlers.tool_call!(nested, ctx);
+	await handlers.tool_result!({ ...nested, toolName: "edit", input: { path: "a" }, content: [{ type: "text", text: "out" }], isError: false }, ctx);
+	expect(log().map((r) => [r.tag, r.payload.script_call_id])).toContainEqual(["pre", "c1"]);
+	expect(log().map((r) => [r.tag, r.payload.script_call_id])).toContainEqual(["post", "c1"]);
+	await call("read", { path: "a" });
+	expect(log().at(-1)!.payload).not.toHaveProperty("script_call_id");
+});
+
+test("the real git guard refuses a push through every shell another package adds, and in its child agents", async () => {
+	const repo = mkdtempSync(join(tmpdir(), "pi-repo-"));
+	Bun.spawnSync(["git", "init", "-q", "-b", "main", repo]);
+	Bun.spawnSync(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]);
+	const push = "git push origin main";
+	writeFileSync(join(repo, "flow.js"), `await shell("${push}")`);
+	const calls: [string, object][] = [
+		["bg_run", { name: "a", command: push, isAgent: false }],
+		["exec_command", { cmd: push }],
+		["ctx_execute", { language: "shell", code: push }],
+		["ctx_batch", { commands: [push], queries: ["x"] }],
+		["workflow", { name: "a", script: `const r = await shell("${push}", { timeoutMs: 5 }); return r` }],
+		["workflow", { name: "a", scriptPath: "flow.js" }],
+	];
+	for (const register of [registerHooks, registerGates]) {
+		handlers = {};
+		register({ on: (e: string, h: any) => (handlers[e] = h), sendMessage: () => {}, appendEntry: () => {} } as any);
+		const tried = async (toolName: string, input: object) => (await handlers.tool_call!({ toolName, toolCallId: toolName, input }, { ...ctx, cwd: repo }))?.reason ?? "";
+		for (const [toolName, input] of calls) expect([toolName, await tried(toolName, input)]).toEqual([toolName, expect.stringContaining("atlas git policy")]);
+		expect(await tried("workflow", { name: "a", script: 'await shell("git status")' })).not.toContain("atlas git policy");
+	}
+	rmSync(repo, { recursive: true });
+}, 30000);
+
+test("an agent another package runs keeps the gates and gets no session, Stop or lead bookkeeping", async () => {
+	expect(isPackageChild()).toBe(false);
+	leadStarted("sid-1");
+	expect(isPackageChild()).toBe(true);
+	leadEnded();
+	expect(isPackageChild()).toBe(false);
+	process.env.PI_SUBAGENT_CHILD = "1";
+	expect(isPackageChild()).toBe(true);
+	delete process.env.PI_SUBAGENT_CHILD;
+
+	process.env.ATLAS_LEAD_SESSION = "sid-1";
+	handlers = {};
+	registerGates({ on: (e: string, h: any) => (handlers[e] = h) } as any, plugins);
+	expect(Object.keys(handlers).sort()).toEqual(["session_shutdown", "tool_call", "tool_result"]); // shutdown only drops the transcript copy
+	ctx.sessionManager.getSessionId = () => "child";
+	await call("read", { path: "a" });
+	expect(log().find((r) => r.tag === "pre")!.payload).toMatchObject({ session_id: "sid-1", agent_id: "child", agent_type: "pi-package" });
+	expect(process.env.ATLAS_LEAD_SESSION).toBe("sid-1");
+});
+
+test("the real git guard still refuses a forbidden push made by a script", async () => {
+	const repo = mkdtempSync(join(tmpdir(), "pi-repo-"));
+	Bun.spawnSync(["git", "init", "-q", "-b", "main", repo]);
+	Bun.spawnSync(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]);
+	handlers = {};
+	registerHooks({ on: (e: string, h: any) => (handlers[e] = h), sendMessage: () => {}, appendEntry: () => {} } as any);
+	const push = { toolName: "bash", toolCallId: "c1/1", parentToolCallId: "c1", input: { command: "git push origin main" } };
+	const out = await handlers.tool_call!(push, { ...ctx, cwd: repo });
+	rmSync(repo, { recursive: true });
+	expect(out).toMatchObject({ block: true });
+	expect(out.reason).toContain("atlas git policy");
+});
+
+test("after a compaction SessionStart runs again as compact and its context is sent, without a new turn", async () => {
+	behave({ boot: context("boot") });
+	await handlers.session_compact!({ reason: "threshold" }, ctx);
+	expect(log().at(-1)!.payload).toMatchObject({ hook_event_name: "SessionStart", source: "compact" });
+	expect(sent).toEqual([[{ customType: "atlas-hooks", content: "boot-context", display: false }, { triggerTurn: false }]]);
+	process.env.ATLAS_PI_WORKER = "1";
+	load();
+	await handlers.session_compact!({ reason: "threshold" }, ctx);
+	expect(sent).toHaveLength(1);
+});
+
+test("moving in the session tree drops what waited on the old branch", async () => {
+	behave({ pre: context("pre"), stop: { out: { decision: "block", reason: "not yet" } } });
+	await call("read", { path: "a" });
+	await settle();
+	await handlers.session_tree!({}, ctx);
+	await settle();
+	expect(log().at(-1)!.payload.stop_hook_active).toBe(false);
+	behave({});
+	expect(await result("read", { path: "a" })).toBeUndefined();
+});
+
+test("a nested call whose arguments Pi left out keeps the input seen live", () => {
+	const transcript = new Transcript();
+	transcript.nestedArgs.set("p1/1", { path: "big.ts", content: "x" });
+	const calls = [{ id: "p1/1", name: "write", argumentsBytes: 9000, status: "ok" }];
+	const entry = { type: "message", id: "e1", message: { role: "toolResult", toolCallId: "p1", toolName: "codemode", content: [], nestedCalls: { complete: false, calls } } };
+	const path = transcript.sync([entry], { session: "nested-args", cwd: "/w" })!;
+	expect(readFileSync(path, "utf8")).toContain('"file_path":"/w/big.ts"');
+	transcript.discard();
+});
+
+test("a workflow file is read once, as the runner reads it, and the runner gets the checked text", async () => {
+	writeFileSync(join(plugins, "flow.js"), "return 1 // checked");
+	const input: any = { name: "a", scriptPath: "  flow.js\n" };
+	expect(await call("workflow", input)).toBeUndefined();
+	expect(input).toEqual({ name: "a", script: "return 1 // checked" });
+	expect(log()[0]!.payload.tool_input.code).toContain("// checked");
+	for (const bad of [{ scriptPath: "missing.js" }, { scriptPath: "  " }, { scriptPath: 3 }, { scriptPath: "flow.js", script: "return 2" }])
+		expect(await call("workflow", { name: "a", ...bad })).toMatchObject({ block: true, reason: expect.stringContaining("workflow") });
+});
+
+test("a child's transcript copy is gone when the child is disposed, with no lead bookkeeping", async () => {
+	for (const file of [undefined, "/s.jsonl"]) {
+		handlers = {};
+		registerGates({ on: (e: string, h: any) => (handlers[e] = h) } as any, plugins);
+		ctx.sessionManager.getSessionFile = () => file;
+		await call("read", { path: "a" });
+		const path = log().at(-1)!.payload.transcript_path;
+		expect(existsSync(path)).toBe(true);
+		await handlers.session_shutdown!({}, ctx);
+		expect(existsSync(path)).toBe(false);
+	}
+	expect(tags()).not.toContain("end");
+});
+
+test("the Skill hooks fire for each skill the skills tool says it read, and only those", async () => {
+	put("atlas/hooks/hooks.json", JSON.stringify({ hooks: { PostToolUse: [group("Skill", cmd("skill"))] } }));
+	const reads = ["atlas/skills/one", "programmer/skills/two"].map((dir) => {
+		put(`${dir}/SKILL.md`, "x");
+		return { name: dir.split("/").at(-1)!, skillPath: join(plugins, dir, "SKILL.md"), path: join(plugins, dir, "SKILL.md"), kind: "skill" };
+	});
+	put("atlas/skills/three/SKILL.md", "x");
+	const ref = { name: "three", skillPath: join(plugins, "atlas/skills/three/SKILL.md"), path: join(plugins, "atlas/skills/three/references/r.md"), kind: "reference" };
+	put("atlas/skills/three/references/r.md", "x");
+	load();
+	const text = "--- one ---\nroot ${CLAUDE_PLUGIN_ROOT} dir ${CLAUDE_SKILL_DIR}\n\n--- two ---\ndir ${CLAUDE_SKILL_DIR}\n\n--- three/references/r.md ---\ndir ${CLAUDE_SKILL_DIR}";
+	const out = await handlers.tool_result!(
+		{ toolName: "skills", toolCallId: "c9", input: { command: "read one two" }, content: [{ type: "text", text }], details: { skillReads: { version: 1, reads: [...reads, ref] } }, isError: false },
+		{ ...ctx, cwd: tmpdir() }, // outside the checkout, and real: hooks are spawned there
+	);
+	expect(log().map((r) => r.payload.tool_input.skill)).toEqual(["atlas:one", "programmer:two"]);
+	expect(new Set(log().map((r) => r.payload.tool_use_id)).size).toBe(2);
+	const at = (dir: string) => join(plugins, dir);
+	expect(out.content[0].text).toBe(
+		`--- one ---\nroot ${at("atlas")} dir ${at("atlas/skills/one")}\n\n--- two ---\ndir ${at("programmer/skills/two")}\n\n--- three/references/r.md ---\ndir ${at("atlas/skills/three")}`,
+	);
 });

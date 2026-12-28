@@ -5,10 +5,12 @@ name tests patch there) are read through `ad` at call time so patches keep worki
 """
 
 import os
+import json
 import re
 import time
 
 import atlas_db
+import atlas_loop
 
 
 # --- self-improvement: finding miners (PHASE 2 of the /atlas-doctor skill) ----
@@ -226,7 +228,10 @@ def mine_facet_uningested_hardcoded_zero(conn, root):
 def mine_inline_dispatch_ratio(conn, root, threshold=5.0, limit=50):
     """Behavioral check: average inline_ops/dispatches ratio across recent
     orchestrator runs. High = the dispatch discipline is being bypassed
-    ("too small to delegate") rather than fanning out to subagents."""
+    ("too small to delegate") rather than fanning out to subagents. ATLAS_MODE=team only: in the main loop a
+    high ratio is the design."""
+    if not atlas_loop.team_mode():
+        return []
     rows = conn.execute(
         "SELECT m.inline_ops, m.dispatches FROM metrics m "
         "JOIN runs r ON r.id = m.run_id "
@@ -1098,7 +1103,8 @@ def mine_colony_adherence(conn, root, window_days=None, min_sessions=None):
         excess = 0.0
         if native_share is not None and native_share > COLONY_NATIVE_SHARE_MAX:
             excess += native_share - COLONY_NATIVE_SHARE_MAX
-        if delegation_rate is not None and delegation_rate < COLONY_DELEGATION_MIN:
+        # the main loop edits code itself, so only ATLAS_MODE=team holds a lead to a delegation rate
+        if atlas_loop.team_mode() and delegation_rate is not None and delegation_rate < COLONY_DELEGATION_MIN:
             excess += COLONY_DELEGATION_MIN - delegation_rate
         if excess <= 0:
             # Measured and within contract: only a quiet-window note rides in
@@ -1178,9 +1184,93 @@ _MEASURE_WINDOW = None
 _FAR_FUTURE = 4e12
 
 
+# Below this many failed runs one odd run can steer a patch (Warp suggests 10).
+RUN_EVAL_MIN_FAILED = 10
+# A cause seen in fewer distinct sessions than this is an anecdote, not a pattern.
+RUN_EVAL_MIN_CLUSTER = 3
+# Fewer scored sessions than this cannot show that a cluster went away.
+RUN_EVAL_MIN_SCORED = 10
+# Fewer failures than the minimum only mean "failures are rare" once the 95% upper bound is under this.
+RUN_EVAL_RARE_RATE = 0.2
+
+
+def run_eval_sample(conn, scorer, start, end):
+    """(scored rows, sessions, failed rows, clusters, fired clusters) of one scorer in a window.
+    The miner and atlas_run_eval.coverage both read this, so the two cannot drift."""
+    import atlas_run_eval  # lazy: only the run evals need the judge's rubrics
+
+    rows = [r for r in atlas_run_eval.current_rows(conn, scorer, start, end) if r["status"] == "scored"]
+    sessions = {r["session_id"] for r in rows}
+    failed = [r for r in rows if not r["passed"]]
+    clusters = {}
+    for r in failed:
+        if r["root_cause_json"]:
+            rc = json.loads(r["root_cause_json"])
+            clusters.setdefault((rc["category"], rc["component"]), {})[r["session_id"]] = rc
+    fired = {}
+    if len(sessions) >= RUN_EVAL_MIN_SCORED and len(failed) >= RUN_EVAL_MIN_FAILED:
+        fired = {
+            k: cases for k, cases in clusters.items()
+            if k[0] != "unknown" and k[1] != "none" and len(cases) >= RUN_EVAL_MIN_CLUSTER
+        }
+    return rows, sessions, failed, clusters, fired
+
+
+def mine_run_eval_root_cause(conn, root):
+    """Judge results: failing sessions clustered by (scorer, category, component),
+    per 100 sessions that scorer scored in the window."""
+    import atlas_run_eval  # lazy: only this miner needs the judge's rubrics
+
+    result = MinerResult()
+    start, end = _window_bounds()
+    for scorer in atlas_run_eval.atlas_judge.load_scorers():
+        rows, sessions, failed, clusters, fired = run_eval_sample(conn, scorer, start, end)
+        if len(sessions) < RUN_EVAL_MIN_SCORED:
+            continue
+        # every key ever seen gets a value, so a vanished cluster remeasures as 0
+        for (raw,) in conn.execute(
+            "SELECT root_cause_json FROM run_scores WHERE scorer=? AND root_cause_json IS NOT NULL", (scorer,)
+        ):
+            rc = json.loads(raw)
+            key = f"{scorer}:{rc['category']}:{rc['component']}"
+            hit = clusters.get((rc["category"], rc["component"]), {})
+            result.values[key] = 100.0 * len(hit) / len(sessions)
+            result.evaluated.add(key)
+        if not fired:
+            continue
+        low, high = atlas_run_eval.wilson(len(rows) - len(failed), len(rows))
+        state = atlas_run_eval.calibration(conn, scorer)["state"]
+        for (category, component), cases in fired.items():
+            ranked = sorted(cases.items(), key=lambda c: -c[1]["confidence"])
+            top = ranked[0][1]
+            key = f"{scorer}:{category}:{component}"
+            value = result.values[key]
+            targets = [c.get("target_path") for c in cases.values() if c.get("target_path")]
+            alts = "; ".join(f"{a['cause']}: {a['why_not']}" for a in top["alternatives_ruled_out"])
+            result.append(
+                _finding(
+                    "behavior",
+                    "medium",
+                    f"{scorer} fails from {category} in {component} ({len(cases)} sessions)",
+                    f"Pass rate {(len(rows) - len(failed)) / len(rows):.0%} [{low:.0%}, {high:.0%}] "
+                    f"over n={len(rows)}; {len(cases)} failing sessions in this cluster. "
+                    f"Causal chain (most confident case): {' <- '.join(top['causal_chain'])}. "
+                    f"Ruled out: {alts}. Judge is {state}.",
+                    f"{top['counterfactual']} Expected effect: fewer than {value:.1f} "
+                    f"failing sessions per 100 scored.",
+                    max(sorted(targets), key=targets.count) if targets else None,
+                    key,
+                    value,
+                    sessions=[s for s, _ in ranked],
+                    quotes=[dict(q, session_id=s) for s, c in ranked[:3] for q in c["quotes"]],
+                )
+            )
+    return result
+
+
 # Miners whose metric honors _MEASURE_WINDOW. Others keep a sliding window, so
 # no fixed window is stored for them.
-WINDOWED_MINERS = {"recurring_friction", "tool_error_rate_high"}
+WINDOWED_MINERS = {"recurring_friction", "tool_error_rate_high", "run_eval_root_cause"}
 
 
 

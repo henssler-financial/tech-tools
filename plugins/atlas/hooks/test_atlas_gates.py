@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "scripts" / "atlas_gates.py"
@@ -192,6 +193,7 @@ class AtlasGatesTest(unittest.TestCase):
         _, doc = _run(self.db, self.root)
         self.assertEqual(self._stop_line(doc), [])
 
+    @mock.patch.dict(os.environ, {"ATLAS_MODE": "team"})
     def test_shape_and_fix_text(self):
         # (c) is scoped to code-shipping runs: record a non-docs write.
         import atlas_db
@@ -265,6 +267,10 @@ class AtlasGatesTest(unittest.TestCase):
             Path(self.root, ".mcp.json").write_text(
                 json.dumps({"mcpServers": {"lean-ctx": {"command": "lean-ctx"}}})
             )
+        else:  # a host with lean-ctx installed and configured user-wide must not leak into the no-lean-ctx case
+            env["PATH"] = os.pathsep.join(
+                d for d in os.environ.get("PATH", "").split(os.pathsep) if d and not shutil.which("lean-ctx", path=d)
+            )
         _, doc = _run(self.db, self.root, env)
         routing = next(g for g in doc["groups"] if g["id"] == "routing")
         return {ln["id"]: ln["ok"] for ln in routing["lines"]}
@@ -326,6 +332,7 @@ class AtlasGatesInProcess(unittest.TestCase):
     def _tripwire(self):
         return {ln["id"]: ln for ln in self.gates.tripwire_group(SESSION)["lines"]}
 
+    @mock.patch.dict(os.environ, {"ATLAS_MODE": "team"})
     def test_inline_limit_default_is_four_and_strict(self):
         self._inline_ops(3)
         self.assertTrue(self._tripwire()["inline"]["ok"])
@@ -335,6 +342,7 @@ class AtlasGatesInProcess(unittest.TestCase):
         self.assertEqual(line["detail"], "4 direct calls since the last dispatch, limit 4")
         self.assertFalse(line["ok"])
 
+    @mock.patch.dict(os.environ, {"ATLAS_MODE": "team"})
     def test_inline_limit_env_override_and_bad_value_fallback(self):
         self._inline_ops(4)
         with self.mock.patch.dict(os.environ, {"ATLAS_TRIPWIRE_THRESHOLD": "5"}):
@@ -411,10 +419,18 @@ class AtlasGatesInProcess(unittest.TestCase):
         """Critique 14: no `Colony channel used`, `Inline ops since last dispatch` or `Orchestration armed` on the tab."""
         self.assertEqual(self.gates._LABELS["p"], "Team channel used")
         line = self._tripwire()
+        self.assertEqual(line["armed"]["label"], "Full Stop checks")
+        with mock.patch.dict(os.environ, {"ATLAS_MODE": "team"}):
+            line = self._tripwire()
         self.assertEqual(line["armed"]["label"], "Team mode")
         self.assertEqual(
             line["inline"]["label"], "Lead hands work to subagents"
         )
+
+    def test_the_main_loop_has_no_inline_limit(self):
+        self._inline_ops(40)
+        line = self._tripwire()["inline"]
+        self.assertEqual((line["ok"], line["detail"]), (True, "40 direct calls since the last dispatch, no limit"))
 
     def test_team_row_is_the_stop_gates_own_team_gate(self):
         """Critique 7 A1: `Team gate` is red exactly when completion_gate._team_gate says Stop blocks on (s), whatever evaluate() lists."""
@@ -519,6 +535,22 @@ class AtlasGatesInProcess(unittest.TestCase):
         self.assertTrue(lines["native-Grep"]["ok"])
         self.assertEqual(
             (lines["denied"]["ok"], lines["denied"]["detail"]), (False, f"1 {note}")
+        )
+
+    def test_a_session_where_nothing_ran_marks_every_line_pending(self):
+        doc = self.gates.build("nothing-ran", self.tmp.name)
+        lines = [ln for g in doc["groups"] for ln in g["lines"] if ln["ok"]]
+        self.assertTrue(lines)
+        self.assertEqual([ln["id"] for ln in lines if not ln.get("pending")], [])
+
+    def test_lines_with_data_are_not_pending(self):
+        self._inline_ops(1)
+        self.atlas_db.upsert_session_log(self.conn, SESSION, agent="claude")
+        self.conn.commit()
+        lines = self._tripwire()
+        self.assertNotIn("pending", lines["inline"])
+        self.assertNotIn(
+            True, [ln.get("pending", False) for ln in self.gates.routing_group(SESSION)["lines"]]
         )
 
     def test_routing_no_calls_all_ok(self):

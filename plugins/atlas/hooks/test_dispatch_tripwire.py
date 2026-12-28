@@ -27,6 +27,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest  # noqa: E402
+from _test_isolation import team_mode  # noqa: E402,F401
+
+pytestmark = pytest.mark.usefixtures("team_mode")
+
+
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dispatch_tripwire.py")
 _LEAVE_REAL_CWD = None
 
@@ -1141,6 +1147,42 @@ class TripwireTest(unittest.TestCase):
             self.assertIn(t, matcher)
 
 
+class ScriptCallCountTest(unittest.TestCase):
+    """Pi sends each call a codemode script makes through the hooks with `script_call_id`; the limits count
+    the script once."""
+
+    setUp = TripwireTest.setUp
+    _payload = TripwireTest._payload
+    _pre_payload = TripwireTest._pre_payload
+    _post_payload = TripwireTest._post_payload
+
+    def _call(self, tool, tinput, script=None):
+        """One gated call; the deny text, or "" when it ran."""
+        extra = {"script_call_id": script} if script else {}
+        pre = run_hook(dict(self._pre_payload(tool, tinput), **extra), self.env)
+        if "DENY" in pre.stdout:
+            return pre.stdout
+        run_hook(dict(self._post_payload(tool, tinput), cwd=self.tmp, **extra), self.env)
+        return ""
+
+    def test_a_script_is_one_inline_op(self):
+        op = ("Bash", {"command": "touch a.txt"})
+        for i in range(12):
+            self.assertEqual(self._call(*op, script="s1"), "", i)
+        for i in range(5):  # the script was op 1; the deny lands once 6 are logged
+            self.assertEqual(self._call(*op), "", i)
+        self.assertIn("inline ops since your last dispatch", self._call(*op))
+        self.assertIn("inline ops since your last dispatch", self._call(*op, script="s2"))
+
+    def test_a_script_is_one_read(self):
+        op = ("Read", {"file_path": "a.py"})
+        for i in range(20):
+            self.assertEqual(self._call(*op, script="s1"), "", i)
+        for i in range(11):  # 12 reads allowed by default
+            self.assertEqual(self._call(*op), "", i)
+        self.assertIn("read-only ops since your last dispatch", self._call(*op))
+
+
 class InProcessTest(unittest.TestCase):
     """In-process tests: import dispatch_tripwire and call main() with mocked
     stdin/env so coverage traces the real branching logic. The subprocess
@@ -2004,13 +2046,9 @@ class RoutingTextTest(unittest.TestCase):
     def test_one_routing_sentence_on_every_surface(self):
         for rel in (
             "hooks/session_boot_core.py",
-            "output-styles/atlas-orchestrator.md",
-            "skills/atlas-orchestrate/SKILL.md",
             "skills/atlas-orchestrate/references/the-loop.md",
             "skills/atlas-orchestrate/references/laws-and-gates.md",
             "skills/atlas-orchestrate/references/subagent-kit.md",
-            "README.md",
-            "../../CLAUDE.md",
         ):
             self.assertIn(self.ROUTING, self._read(rel), rel)
 
@@ -2024,7 +2062,7 @@ class RoutingTextTest(unittest.TestCase):
     def test_boot_text_names_the_board_step_and_the_tools(self):
         import session_boot_core as boot
 
-        self.assertIn('atlas_todo.py" set \'<json>\' --session <id> before the first dispatch', boot.team_flow_line())
+        self.assertIn('atlas_todo.py" set \'<json>\' --session <id>', boot.team_flow_line())
         self.assertIn("Use lean-ctx (ctx_read/search/shell/patch) and context-mode (ctx_execute) over native", boot.TOOL_PREFERENCE)
         self.assertIn(self.TOOLS, self._read("output-styles/atlas-orchestrator.md"))
 

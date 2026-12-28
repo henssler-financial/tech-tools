@@ -152,7 +152,7 @@ BEHAVIOR_KNOBS = []  # filled by _k() below, in display order
 # reports scope "hooks" for all of them. Group order here is the display order.
 GROUP_INTROS = {
     "Session automation": "Things atlas does by itself when a session starts or ends, and housekeeping around them.",
-    "Guardrails": "Checks that block or nudge a session that skips delegation or evidence. Turning these off removes protection.",
+    "Guardrails": "Checks that block or nudge a session that skips a check or its evidence. Turning these off removes protection.",
     "Colony": "How multi-worker runs start, talk and are cleaned up: transport, channels, seats and worktree checks.",
     "omp extension": "Read by the omp extension and its bridged hooks. Saved values also go to omp's config and ~/.atlas/env.sh.",
     "Prompt optimizer": "Rewrites your prompt with a local Ollama model before the agent sees it. By default it only runs when the prompt starts with a trigger prefix such as `opt:`.",
@@ -272,7 +272,7 @@ _k(
     "ATLAS_TRIPWIRE_THRESHOLD",
     _GR,
     "Tripwire threshold",
-    "How many inline operations an armed orchestration run may do before the tripwire acts.",
+    "With ATLAS_MODE=team: how many inline operations an armed orchestration run may do before the tripwire acts.",
     "number",
     "4",
 )
@@ -288,6 +288,13 @@ _k(
     _GR,
     "Fallow commit/push gate",
     "On git commit/push, run `fallow audit` and deny when the verdict is fail. Skipped when the fallow CLI is missing.",
+    default="on",
+)
+_k(
+    "ATLAS_RUN_EVAL",
+    _GR,
+    "Scheduled run scoring",
+    "Off stops scheduled run scoring. Scoring is scheduled only after `atlas_run_eval.py schedule on`.",
     default="on",
 )
 _k(
@@ -412,7 +419,8 @@ _k("ATLAS_GATE_PHASES", _GR, "Gate: required todo phases", "After code shipped, 
 _k("ATLAS_GATE_REPORT", _GR, "Gate: worker report container", "Block a worker's final message when it is not the fixed report container.", default="on", details="Read at hooks/worker_report_gate_core.py:324.")
 _k("ATLAS_WT_GATE", _GR, "Gate: unmerged worker branches", "Block completion while worker/* branches have unmerged commits or a dirty worktree.", default="on", details="Off, 0 or false disables it; it fails open. Read at hooks/completion_gate_core.py:838.")
 _k("ATLAS_GATE_BLOCK_LOOP", _GR, "Gate: repeat-block limit", "How many identical consecutive blocks the completion gate issues before it lets the Stop through. Clamped to 1-7.", "number", "3", details="Keeps the gate's own breaker below Claude Code's 8-block Stop cap. Read at hooks/completion_gate_core.py:1579.")
-_k("ATLAS_MODE", _GR, "Solo mode", "Treat the session as solo work: the delegation requirement is relaxed.", default="", on="solo", off="", details="Only the value solo has an effect. Read at hooks/completion_gate_core.py:324.")
+_k("ATLAS_MODE", _GR, "Who does the work", "loop: one main agent does the work and calls a subagent only for a stated reason. team: working roles go to subagents and tmux teams, with limits on inline work. solo: the loop, and one real test run covers an implementer dispatch at Stop.", "select", "loop", options=["loop", "team", "solo"], details="Unset is loop. Read at scripts/atlas_loop.py and omp/knobs.ts.")
+_k("ATLAS_LOOP_CONTEXT_AT", _GR, "Context note at (tokens)", "In the main loop, suggest a subagent for the next bulky read once the conversation holds this many tokens. 0 disables.", "number", "120000", details="Read at hooks/dispatch_tripwire_core.py (_context_at).")
 _k("ATLAS_GATES", _GR, "When the gates arm", "auto arms the orchestration gates in real projects only, always arms them in scratch directories too, off disarms them everywhere.", "select", "auto", options=["auto", "always", "off"], details="Any value other than always or off behaves as auto. Read at scripts/atlas_scope.py:70.")
 _k("ATLAS_FOOTPRINT_FILES", _GR, "Inline footprint (files)", "Distinct code files an unflagged run may touch before the tripwire treats it as orchestration. 0 disables.", "number", "3", details="Read at hooks/dispatch_tripwire_core.py:1611.")
 _k("ATLAS_AUTONAME", _GR, "Name unnamed dispatches", "Give a subagent dispatch that has no name one, instead of denying it.", default="on", details="Off turns the missing-name case into a denial. Read at hooks/dispatch_tripwire_core.py:1398.")
@@ -492,6 +500,7 @@ _RANGE = {
     "ATLAS_DOCTOR_HOOK_TTL_MIN": {"min": 0, "max": 1440, "step": 1},
     "ATLAS_GATE_BLOCK_LOOP": {"min": 1, "max": 7, "step": 1},
     "ATLAS_FOOTPRINT_FILES": {"min": 0, "max": 50, "step": 1},
+    "ATLAS_LOOP_CONTEXT_AT": {"min": 0, "max": 1000000, "step": 10000},
     "ATLAS_BURST_SECS": {"min": 0, "max": 3600, "step": 1},
     "ATLAS_COLONY_LIVE_WINDOW": {"min": 60, "max": 86400, "step": 60},
     "ATLAS_LEAD_IDLE_TTL": {"min": 60, "max": 604800, "step": 60},
@@ -512,6 +521,7 @@ _EFFECT = {
     "ATLAS_TRIPWIRE_THRESHOLD": "The tripwire acts after this many inline operations in an armed run.",
     "ATLAS_ENGINE_ARM": "Prompts are, or are not, classified to arm orchestration before the first edit.",
     "ATLAS_FALLOW": "git commit and push run, or skip, the fallow audit gate.",
+    "ATLAS_RUN_EVAL": "A schedule a person turned on may, or may not, spend money scoring finished runs.",
     "ATLAS_OPTIMIZE": "Sets when prompts go through the optimizer model.",
     "ATLAS_OPTIMIZE_TRIGGER": "Sets which prompt prefixes request optimization in trigger mode.",
     "ATLAS_OPTIMIZER_MODEL": "The optimizer rewrites prompts with this Ollama model.",

@@ -528,17 +528,57 @@ def _wrapper_verdicts(payload: dict, ti: dict, g) -> list:
     return out
 
 
-def _writes(command: str, named) -> bool:
-    """True unless every use of a matching name in this shell command only reads it."""
+def _prints_only(words, readers) -> bool:
+    """True when this simple command cannot write a file it is handed."""
+    if os.path.basename(words[0]) in readers or os.path.basename(words[0]) == "cut":
+        return True
+    # only `sed -n <address>p files`: a later option (-i) or an expansion that could become one stays refused
+    return (words[:2] == ["sed", "-n"] and len(words) > 2 and re.fullmatch(r"[\d$]*(,[\d$]+)?p", words[2]) is not None
+            and not any(w.startswith("-") or set(w) & set("${") for w in words[3:]))
+
+
+_LEADING = ("{", "do", "then", "else")
+_NOT_A_WRITER = ("for", "while", "until", "if", "elif", "read", "case", "[", "[[", "test", "printf", "done", "fi")
+
+
+def _writes_where_the_shell_says(words, readers) -> bool:
+    """True when a write goes to a path only the running shell knows: `> $f`, `> $(cat n)`, `tee "$f"`."""
+    def unknown(w):
+        return bool(set(os.path.basename(w.rstrip("/"))) & set("$`"))
+    for i, w in enumerate(words):
+        # nothing after the `>` is a backtick substitution the splitter cut off
+        if ">" in w and set(w) <= set("<>&|") and (i + 1 == len(words) or unknown(words[i + 1])):
+            return True
+    head = os.path.basename(words[0])
+    return (head not in _NOT_A_WRITER and not re.match(r"\w+=", words[0]) and not _prints_only(words, readers)
+            and any(unknown(w) for w in words[1:]))
+
+
+def _xargs_reads(words, readers) -> bool:
+    """True when the command xargs starts can only read; an unknown option counts as a writer."""
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in ("-n", "-P", "-I", "-L", "-s", "-d", "-E") else 1
+    return i < len(words) and _prints_only(words[i:], readers)
+
+
+def _writes(command: str, named, home: str = "") -> bool:
+    """True unless every use of a matching name in this shell command only reads it. `home`: the transcripts' folder."""
     import phase_gate_pre as pre
 
     segments = pre._segments(command)
-    if any(os.path.basename(s[0]) == "xargs" for s in segments):
+    # xargs takes its file names from a pipe nobody can read here: a writer is refused when transcripts are in reach
+    if (named(command) or re.search(r"jsonl|sessions?\b|\.claude|\.codex|\.pi\b|\.omp\b", command) or home and home in command) and any(
+            os.path.basename(s[0]) == "xargs" and not _xargs_reads(s, pre._READ_ONLY_WORDS) for s in segments):
         return True
     for words in segments:
         if any(">" in w and set(w) <= set("<>&|") and named(words[i + 1]) for i, w in enumerate(words[:-1])):
             return True
-        if any(named(w) for w in words) and os.path.basename(words[0]) not in pre._READ_ONLY_WORDS:
+        while len(words) > 1 and words[0] in _LEADING:  # `{ cat x; } > out` runs cat, not "{"
+            words = words[1:]
+        if named(command) and _writes_where_the_shell_says(words, pre._READ_ONLY_WORDS):
+            return True
+        if any(named(w) for w in words) and not _prints_only(words, pre._READ_ONLY_WORDS):
             return True
     return False
 
@@ -571,7 +611,8 @@ def _transcript_write(payload: dict) -> bool:
         return ".jsonl" in base and any(c in base for c in "*?[") and any(
             fnmatch.fnmatch(os.path.basename(p), base) for p in paths)
 
-    return any(_writes(text, named) if shell else named(text) for shell, text in _commands(ti))
+    home = os.path.dirname(paths[0])
+    return any(_writes(text, named, home) if shell else named(text) for shell, text in _commands(ti))
 
 
 def verdict(payload: dict, g=None) -> dict | None:

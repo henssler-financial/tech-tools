@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as agentsModule from "./agents.ts";
 import { registerAgents, unfinishedRuns } from "./agents.ts";
 import { loadAgents } from "./agents-defs.ts";
 import { tierModel } from "./models.ts";
+import { running, runsDir } from "./runs.ts";
 
 const work = mkdtempSync(join(tmpdir(), "atlas-pi-test-"));
 const saved = { ...process.env };
@@ -19,7 +21,16 @@ const session = argv[argv.indexOf("--session-dir") + 1];
 const resumed = existsSync(session);
 mkdirSync(session, { recursive: true });
 appendFileSync(session + "/s.jsonl", "{}\\n");
-if (mode === "sleep" && !resumed) await Bun.sleep(60_000);
+if (mode === "noisy") {
+	process.stderr.write("FIRST-LINE" + "e".repeat(20_000) + "LAST-LINE");
+	process.exit(1);
+}
+if (mode === "stubborn") process.on("SIGTERM", () => {});
+if ((mode === "sleep" || mode === "stubborn") && !resumed) {
+	await Bun.write(session + "/pid", String(process.pid));
+	emit({ type: "tool_execution_start", toolName: "bash", args: { command: "make" } });
+	await Bun.sleep(60_000);
+}
 if (mode === "die" && !resumed) process.kill(process.pid, "SIGKILL");
 const at = argv.indexOf("--append-system-prompt");
 const env = Object.fromEntries(["ATLAS_HARNESS", "CLAUDE_PLUGIN_ROOT", "ATLAS_LEAD_SESSION", "ATLAS_PI_WORKER", "ATLAS_PI_AGENT", "ATLAS_PI_CONNECTORS"].map((k) => [k, process.env[k]]));
@@ -38,6 +49,8 @@ beforeAll(() => {
 	process.env.ATLAS_PI_BIN = bin;
 	process.env.ATLAS_HOME = join(work, "home");
 	delete process.env.ATLAS_PI_WORKER;
+	// A lead session exports its tier models, which would replace the frontmatter names asserted below.
+	for (const name of Object.keys(process.env)) if (name.startsWith("ATLAS_PI_MODEL_")) delete process.env[name];
 });
 afterAll(() => {
 	process.env = saved;
@@ -55,6 +68,17 @@ const run = (agent: string, signal?: AbortSignal) => tool().execute("call1", { a
 async function echo(agent: string) {
 	const result = await run(agent);
 	return { result, ...JSON.parse(result.content[0].text.split("\n")[1]) };
+}
+async function until(ready: () => boolean) {
+	for (const end = Date.now() + 10_000; !ready(); await Bun.sleep(20)) if (Date.now() > end) throw new Error("timed out waiting");
+}
+/** A sleeping worker that is up: its listing and the pid of its Pi. */
+async function started(name: string) {
+	const call = tool().execute(`call-${name}`, { agent: "explorer", name, task: "do it" }, undefined, undefined, ctx);
+	const outcome: Promise<string> = call.then(() => "resolved", (error: Error) => error.message);
+	await until(() => running().some((w) => w.name === name && w.tool === "bash"));
+	const { id } = running().find((w) => w.name === name)!;
+	return { id, outcome, pid: Number(readFileSync(join(runsDir(work), id, "session", "pid"), "utf8")) };
 }
 const flag = (argv: string[], name: string) => (argv.includes(name) ? argv[argv.indexOf(name) + 1]!.split(",") : []);
 
@@ -160,9 +184,33 @@ test("progress and usage of the child reach the lead", async () => {
 	usage.length = 0;
 	const updates: any[] = [];
 	await tool().execute("call2", { agent: "explorer", name: "look", task: "do it" }, undefined, (u: any) => updates.push(u.content[0].text), ctx);
-	expect(updates).toEqual(["look: 1 tool calls; now read app.py"]);
+	expect(updates).toEqual(["look: 0s, 1 tool call, now read app.py"]);
+	expect(running()).toEqual([]);
 	expect(usage).toEqual([{ kind: "subagent", provider: "p", model: "m", usage: { input: 7 }, note: "explorer" }]);
 });
+
+test("a running worker is listed with its tool and elapsed time, and abort leaves no process", async () => {
+	process.env.FAKE_PI_MODE = "sleep";
+	const abort = new AbortController();
+	const updates: string[] = [];
+	try {
+		const call = tool().execute("call5", { agent: "explorer", name: "slow", task: "do it" }, abort.signal, (u: any) => updates.push(u.content[0].text), { ...ctx, mode: "tui" });
+		// not expect().rejects yet: bun waits inside it, and the abort below would never run
+		const failed = call.then(() => "resolved", (error: Error) => error.message);
+		// the 1 s tick has to move the elapsed time while the one tool still runs
+		await until(() => /^slow: [12]s, /.test(updates.at(-1) ?? ""));
+		const [worker] = running();
+		expect(worker).toMatchObject({ name: "slow", role: "explorer", tool: "bash" });
+		expect(updates.at(-1)).toMatch(/^slow: [12]s, 1 tool call, now bash make$/);
+		const pid = Number(readFileSync(join(runsDir(work), worker!.id, "session", "pid"), "utf8"));
+		abort.abort();
+		expect(await failed).toContain("aborted");
+		expect(running()).toEqual([]);
+		expect(() => process.kill(pid, 0)).toThrow();
+	} finally {
+		delete process.env.FAKE_PI_MODE;
+	}
+}, 15_000);
 
 test("a worker that dies is resumed in its own session, without the lead's help", async () => {
 	process.env.FAKE_PI_MODE = "die";
@@ -190,11 +238,148 @@ test("a run that was cut off is listed, resumes by id, and its finished report i
 	const first = await resume();
 	expect(JSON.parse(first.content[0].text.split("\n")[1]).argv.at(-1)).toContain("continuing in the same session");
 	expect(unfinishedRuns(work)).not.toContain(id);
-	process.env.FAKE_PI_MODE = "big"; // a second child would answer differently
+	await expect(resume()).rejects.toThrow(`Run ${id} already delivered its report`);
+	await expect(tool().execute("call4", { resume: "nope" }, undefined, undefined, ctx)).rejects.toThrow("No run nope");
+}, 15_000);
+
+test("resume together with task or agent is refused", async () => {
+	for (const extra of [{ task: "other" }, { agent: "explorer" }]) {
+		await expect(tool().execute("call6", { resume: "any", ...extra }, undefined, undefined, ctx)).rejects.toThrow("resume takes no agent or task");
+	}
+});
+
+test("a report that cannot be saved is still returned cut, and the run is done", async () => {
+	const cwd = join(work, "unwritable");
+	mkdirSync(cwd);
+	writeFileSync(join(cwd, ".atlas"), "a file where the folder should be");
+	process.env.FAKE_PI_MODE = "big";
 	try {
-		expect((await resume()).content).toEqual(first.content);
+		const result = await tool().execute("call7", { agent: "explorer", task: "do it" }, undefined, undefined, { ...ctx, cwd });
+		expect(result.content[0].text).toContain("the full report could not be saved");
+		expect(result.content[0].text.length).toBeLessThan(60_000);
+		expect(result.details.fullOutput).toBeUndefined();
+		expect(unfinishedRuns(cwd)).toBe("");
 	} finally {
 		delete process.env.FAKE_PI_MODE;
 	}
-	await expect(tool().execute("call4", { resume: "nope" }, undefined, undefined, ctx)).rejects.toThrow("No run nope");
+});
+
+// finding 8: the lead can die after the worker finished and before the result is in its session
+test("a finished report the lead never stored is replayed without running Pi again", async () => {
+	const cwd = join(work, "stranded");
+	mkdirSync(cwd);
+	const entries: any[] = [];
+	const lead = { ...ctx, cwd, sessionManager: { getSessionId: () => "lead-9", getEntries: () => entries } };
+	const call = (params: object) => tool().execute("call8", params, undefined, undefined, lead);
+	const first = await call({ agent: "explorer", task: "do it" });
+	const id: string = first.details.run;
+	const session = () => readFileSync(join(runsDir(cwd), id, "session", "s.jsonl"), "utf8");
+	const before = session();
+	expect(unfinishedRuns(cwd, lead.sessionManager)).toContain(id);
+	expect((await call({ resume: id })).content[0].text).toBe(first.content[0].text);
+	expect(session()).toBe(before);
+	entries.push({ type: "message", message: { role: "toolResult", toolName: "atlas_agent", isError: false, details: { run: id } } });
+	expect(unfinishedRuns(cwd, lead.sessionManager)).toBe("");
+	await expect(call({ resume: id })).rejects.toThrow("already delivered");
+});
+
+// a result read through codemode or a workflow has no atlas_agent entry of its own
+test("the end of the turn marks its reports as delivered", async () => {
+	const cwd = join(work, "turn");
+	mkdirSync(cwd);
+	const lead = { ...ctx, cwd, sessionManager: { getSessionId: () => "lead-9", getEntries: () => [] } };
+	let agent: any;
+	let turnEnd: () => void = () => {};
+	registerAgents({ registerTool: (t: any) => (agent = t), appendUsage: () => {}, on: (_: string, fn: () => void) => (turnEnd = fn) } as any);
+	const { details } = await agent.execute("call9", { agent: "explorer", task: "do it" }, undefined, undefined, lead);
+	turnEnd();
+	expect(unfinishedRuns(cwd, lead.sessionManager)).toBe("");
+	await expect(agent.execute("call10", { resume: details.run }, undefined, undefined, lead)).rejects.toThrow("already delivered");
+});
+
+// finding 9
+test("a report that cannot be saved in the project still returns its end", async () => {
+	const cwd = join(work, "unwritable-end");
+	mkdirSync(cwd);
+	writeFileSync(join(cwd, ".atlas"), "a file where the folder should be");
+	process.env.FAKE_PI_MODE = "big";
+	try {
+		const result = await tool().execute("call11", { agent: "explorer", task: "do it" }, undefined, undefined, { ...ctx, cwd });
+		expect(result.content[0].text).toContain("THE-END");
+		expect(result.content[0].text.startsWith("STATUS: PARTIAL")).toBe(true);
+		// named, so truncate.ts leaves the result whole instead of cutting the end off again
+		expect(readFileSync(result.details.fullOutputPath, "utf8")).toEndWith("THE-END");
+	} finally {
+		delete process.env.FAKE_PI_MODE;
+	}
+});
+
+test("a timeout that is not a positive number falls back to the default", async () => {
+	try {
+		for (const value of ["0", "-5", "soon", "Infinity"]) {
+			process.env.ATLAS_PI_AGENT_TIMEOUT_S = value;
+			expect([value, (await run("explorer")).details.status]).toEqual([value, "PARTIAL"]);
+		}
+	} finally {
+		delete process.env.ATLAS_PI_AGENT_TIMEOUT_S;
+	}
+}, 30_000);
+
+// Without Node the child is Pi itself, so its stderr is what atlas_agent keeps; a fresh process, as the lookup is cached.
+test("long stderr keeps its start and its end", () => {
+	const bin = join(work, "no-node");
+	if (!existsSync(bin)) {
+		mkdirSync(bin);
+		symlinkSync(process.execPath, join(bin, "bun"));
+	}
+	const script = `import { registerAgents } from ${JSON.stringify(join(import.meta.dirname, "agents.ts"))};
+let tool;
+registerAgents({ registerTool: (t) => (tool = t), appendUsage() {} });
+await tool.execute("call8", { agent: "explorer", task: "do it" }, undefined, undefined, { cwd: ${JSON.stringify(work)}, sessionManager: { getSessionId: () => "s" } }).catch((e) => console.log(e.message));`;
+	const out = Bun.spawnSync([process.execPath, "-e", script], { env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, FAKE_PI_MODE: "noisy" } }).stdout.toString();
+	expect(out).toContain("FIRST-LINE");
+	expect(out).toContain("LAST-LINE");
+	expect(out.length).toBeLessThan(10_000);
+});
+
+test("a Pi that ignores SIGTERM is not left behind", async () => {
+	process.env.FAKE_PI_MODE = "stubborn";
+	const abort = new AbortController();
+	try {
+		const outcome = run("explorer", abort.signal).then(() => "resolved", (error: Error) => error.message);
+		await until(() => running().some((w) => w.tool === "bash"));
+		const pid = Number(readFileSync(join(runsDir(work), running()[0]!.id, "session", "pid"), "utf8"));
+		abort.abort();
+		expect(await outcome).toContain("aborted");
+		await Bun.sleep(100);
+		let alive = true;
+		try {
+			process.kill(pid, 0);
+		} catch {
+			alive = false;
+		}
+		if (alive) process.kill(pid, "SIGKILL"); // do not leak it out of a failing test
+		expect(alive).toBe(false);
+	} finally {
+		delete process.env.FAKE_PI_MODE;
+	}
+}, 30_000);
+
+test("stopAgent stops that worker only, and the call says the owner did it", async () => {
+	const { stopAgent } = agentsModule as any;
+	process.env.FAKE_PI_MODE = "sleep";
+	try {
+		const one = await started("one");
+		const two = await started("two");
+		expect(stopAgent("nope")).toBe(false);
+		expect(stopAgent(one.id)).toBe(true);
+		expect(await one.outcome).toContain("explorer was stopped by the owner");
+		expect(() => process.kill(one.pid, 0)).toThrow();
+		expect(stopAgent(one.id)).toBe(false);
+		expect(running().map((w) => w.id)).toEqual([two.id]);
+		expect(stopAgent(two.id)).toBe(true);
+		await two.outcome;
+	} finally {
+		delete process.env.FAKE_PI_MODE;
+	}
 }, 15_000);

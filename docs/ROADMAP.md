@@ -6,15 +6,11 @@ Newest activity on top. Items move from Backlog -> In Progress -> Done.
 
 ## Done
 
+- [done 2026-12-25] atlas 19.0.0: one main agent loop by default; nine roles are methods the main agent loads, the verifier and the browser tester stay subagents, teams start for a stated reason, `ATLAS_MODE=team` keeps the 18.x rules. Evidence: `docs/audits/2026-12-25_atlas-19.0.0-single-loop/README.md`.
+- [done 2026-12-23] Atlas phase gates (added 2026-12-21): phase ledger, capture, PreToolUse gate, Stop rule x, status surfaces, docs, integration and the full gate (`scripts/gate.sh full` exit 0), per `docs/plans/2026-12-21-phase-gates.md`. Evidence: `docs/CHANGELOG.md`, Unreleased 2026-12-23. Reference: `docs/architecture/phase-gates.md`. omp coverage done 2026-12-23 (released in 18.10.0; limits: `docs/architecture/phase-gates.md`, On omp).
 - [done 2026-11-16] atlas 17.28.0: simple task inline with no denial (`ATLAS_INLINE_SIMPLE`), every in-process working dispatch routed to a tmux team, role colour on every worker row, completion lines pending until a refused Stop, run-scoped tripwire and routing rows, stale board rows archived, decision model and Ollama plugin settings (`atlas_settings.py`).
 
 ## In Progress
-
-### Atlas phase gates (added 2026-12-21)
-
-- [ ] Phase ledger, capture, PreToolUse gate, Stop rule x, status surfaces and docs landed per `docs/plans/2026-12-21-phase-gates.md`; integration and the full gate (`scripts/gate.sh full`) remain, then move this item to the CHANGELOG with evidence. Reference: `docs/architecture/phase-gates.md`.
-
-- [x] omp harness coverage of the phase gate (2026-12-23): `contracts/hook-bridge.json` lists `phase_gate.py` as bridged, and an omp session is held to the same phases. omp still has no failed-tool event; its `tool_result` carries `isError` and the exit code, and `omp/phase-bridge.ts` turns that into PostToolUseFailure. Released in 18.10.0, with the 18.9.0 behavior (the ledger moves itself, `record-plan`, owner choices). What omp cannot cover: `docs/architecture/phase-gates.md`, On omp.
 
 ### Dashboard redesign (withdrawn 2026-10-22)
 
@@ -185,6 +181,14 @@ Branch `worker/w3-polish` is in flight for the first four; none is verified yet.
   Decision needed: move to `reference/` at repo root, or keep in docs/ as reference material.
   These carry their own nested .git dirs and are not project documentation.
 
+### Atlas 18.13.0 follow-ups (added 2026-12-26)
+
+Shipped in `plugins/atlas/CHANGELOG.md` (18.13.0); audit: `docs/audits/2026-12-26_atlas-mods-rewrite.md`. The rewrite deleted the band, HUD, lanes, side pane and omp widget, so open items about them in the 17.x and 18.x sections below no longer apply.
+
+- [planned] Look at the card and the board on Jerry's Mac: Pi in full-screen mode with a real theme, and the Code tab of the desktop app. Verified so far in a Linux terminal with a scripted model.
+- [planned] `python3 plugins/atlas/scripts/atlas_mod_gate.py --live --require-live` on a machine that allows mods in `claude plugin test`; it reads `NOT RUN` in a cloud session.
+- [planned] Run `/atlas-loop` with a real model on real work and compare rounds, time and cost with the same task without a loop.
+
 ### Atlas 18.0.0 follow-ups (added 2026-12-15)
 
 - [done 2026-12-16; python3.14 -m pytest test_atlas_trials.py test_lesson_trials_wiring.py -q -> passed] Per-lesson targeted outcomes: credit a lesson against the outcome it is about (for example a test-ratchet lesson against ratchet blocks) instead of the one clean flag for the whole session.
@@ -211,7 +215,8 @@ Shipped in `plugins/atlas/CHANGELOG.md` (17.29.0); audit and per-finding status:
 
 Shipped in `plugins/atlas/CHANGELOG.md` (17.24.0); audits: `docs/audits/2026-11-15_atlas-round4-expert-gaps.md`, `docs/audits/2026-11-15_atlas-round4-post-review.md`.
 
-- [planned] Run the history bench (`plugins/atlas/scripts/atlas_history_bench.py`, 8 validated tasks from this repo's history): 48 runs, Atlas against plain Claude Code, sonnet, n=3. Needs the owner's go-ahead because it spends up to USD 40. The harness gives each arm an empty scratch CLAUDE_CONFIG_DIR and strips CLAUDE* env vars, so check on the target machine that the CLI still authenticates before the 48-run launch.
+- [planned] First paid run of the history bench (`tools/atlas-lab/scripts/atlas_history_bench.py`): 17 tasks from this repo plus the owner's local tasks, `control` against `candidate` or `plain` against `atlas`. Needs the owner's go-ahead because it spends money; `run --dry-run` prints the worst case. Run `preflight` first: each arm uses a scratch CLAUDE_CONFIG_DIR, so sign-in must be proven on the target machine. Design: `docs/architecture/agent-evals.md`.
+- [planned] Calibrate the run judge: 10 human labels per scorer (`atlas_run_eval.py label`), then `calibrate`. Until then every report says `uncalibrated`.
 - [planned] A real Ollama run: the decision protocol and the provider bench have only met a stub that follows the documented API; no model has answered.
 - [planned] Learned or outcome-fed model routing per seat: seats still use the fixed models in `contracts/scope-matrix.json`. Partial 2026-12-16: added `record <role> <model> ok|fail` and `learn` CLI (outcomes jsonl -> routing file); remaining: nothing calls `record` automatically after a seat verdict, and scope-matrix.json stays unchanged (test: python3.14 -m pytest test_atlas_resolve*.py -q -> 13 passed).
 - [planned] Best-of-N attempts in worktrees, chosen by tests and the verifier (worktree isolation exists; N attempts do not). Partial 2026-12-16: first slice: spawn-team --attempts N (expand_attempts clones the one editor into N worktree attempts) and pick-attempt subcommand; remaining: automatic collection of tests_pass/verified/diff_lines per attempt and merging the winner (test: python3.14 -m pytest test_atlas_mux_attempts.py test_atlas_mux.py -q -> 235 passed).
@@ -319,6 +324,13 @@ Source: `docs/audits/2026-10-26_atlas-state-examination.md`.
 
 ## Backlog
 
+### Follow-ups: one main loop (added 2026-12-25)
+
+- [planned] Repeat the fold cases on long, hard tasks and in a signed-in Claude Code with the Atlas hooks loaded; the 19.0.0 numbers come from small tasks without them.
+- [planned] Measure `atlas:ui-runtime-tester` folded and separate where a browser is available; it was kept unmeasured.
+- [planned] Run the `main-loop` scenario of `atlas_pi_rig.py` in a real Pi and the omp side of `atlas_phase_rig.py` in a real omp.
+- [planned] Check with real sessions whether 120,000 tokens is the right size for the context note (`ATLAS_LOOP_CONTEXT_AT`).
+
 ### Follow-ups: audit fixes (added 2026-10-23)
 
 Source: `docs/audits/2026-10-23_atlas-deep-dive.md`, section "Status after implementation". Shipped items moved to `plugins/atlas/CHANGELOG.md`, `plugins/armada/CHANGELOG.md` and `docs/CHANGELOG.md` (Unreleased). What remains:
@@ -421,7 +433,7 @@ Unreleased, test-verified in source (see `docs/CHANGELOG.md` Unreleased). The re
 - [done 2026-12-16; python3.14 -m pytest test_atlas_db_wave_ledger.py test_atlas_db.py -q -p no:cacheprovider -> 146 passed] Per-wave cost/token ledger + rollup (persona P2).
 - `atlas-release` changelog assembly from merged PRs (P6).
 - [done 2026-12-16; python3.14 -m pytest test_sweep_duplicates.py test_sweep_state.py -q -> passed (202 across 4 files)] Sweep historical-duplicate detection + contributor reply kit (P6).
-- Signed audit-pack export + read-only connector profile across 12 connectors (P4). Not done 2026-12-16 (skipped): spans 12 servers plus a signing design; no server has node_modules (npm install not authorized) and rebuild_armada_bundles.mjs needs Node 22 (host has 24), so no TS test or bundle can run.
+- Signed audit-pack export + read-only connector profile across 11 connectors (P4). Not done 2026-12-16 (skipped): spans 11 servers plus a signing design; no server has node_modules (npm install not authorized) and rebuild_armada_bundles.mjs needs Node 22 (host has 24), so no TS test or bundle can run.
 - Telemetry gaps 1-7 of findings.json mapping (friction_events, verifications, error_clusters, skill_usage, insights report, pattern_miner) (obs #26593). Partial 2026-12-16: file in use: atlas_db.py has uncommitted edits from another worker; gaps 1-4 already landed earlier (friction_rank, error_clusters, verifier_coverage), insights report and pattern_miner remain (test: none run).
 - Headless per-stage orchestration loop for `context_limit_exceeded`. Partial 2026-12-16: loop (atlas_stage_loop.py) now documented in the orchestrate tuning reference with a pointer test (failed first); remaining: live claude -p run untested, no auto-invoke from the orchestrate loop (test: python3.14 -m pytest test_atlas_tuning.py test_atlas_stage_loop.py -q -p no:cacheprovider -> 8 passed).
 - Worktree isolation: worktree live-dispatch gate exercise.
@@ -499,7 +511,7 @@ Done 2026-10-09 (source tree, see `plugins/atlas/CHANGELOG.md`): omp Command Cen
 
 `atlas_dashboard.py` writes connector credentials to settings.json `pluginConfigs`
 and the repo `plugins/atlas/.env`. Sensitive userConfig fields (`sensitive: true`
-in `plugin.json`, e.g. `threatlocker_api_key`) are read by Claude Code from secure
+in `plugin.json`, e.g. `vanta_client_secret`) are read by Claude Code from secure
 storage (macOS Keychain item `Claude Code-credentials`, `pluginSecrets`), and the
 installed plugin cache ships no `.env`, so neither write is seen by a running
 connector. Evidence and the ThreatLocker case are in `docs/CHANGELOG.md`
@@ -545,14 +557,14 @@ this session:
    `https://github.com/w159/tech-tools.git`; no `.gitmodules`, no nested `.git`. npm git URLs
    have no subdirectory form, so a git+ URL today would install the whole monorepo, not one
    server.
-2. 5 of 9 (as counted at approval; re-count with `grep -l 'file:../../mcp_node' mcp_servers/*/package.json` before restating) depend on local `file:../../mcp_node/node-*` paths and cannot install standalone:
-   kaseya-spanning-backup-mcp, ninjaone-mcp, paylocity-mcp, threatlocker-mcp, vanta-mcp.
-3. `dist/` is gitignored for all 9, and only 2 of 9 (cipp, threatlocker; re-count with `grep -L prepare mcp_servers/*/package.json`) have a
-   `prepare` script. npm runs `prepare` (not `build`) on git installs, so the other 7 would
+2. 6 of 10 (counted 2026-12-23; re-count with `grep -l 'file:../../mcp_node' mcp_servers/*/package.json` before restating) depend on local `file:../../mcp_node/node-*` paths and cannot install standalone:
+   kaseya-spanning-backup-mcp, ninjaone-mcp, panos-mcp, paylocity-mcp, sonicwall-mcp, vanta-mcp.
+3. `dist/` is gitignored for all 10, and only 1 of 10 (cipp; re-count with `grep -L prepare mcp_servers/*/package.json`) have a
+   `prepare` script. npm runs `prepare` (not `build`) on git installs, so the other 9 would
    install as empty packages.
-4. None of the 9 are published to npm. All names are unscoped (auvik-mcp,
+4. None of the servers were published to npm (checked at approval). All names are unscoped (auvik-mcp,
    cipp-mcp, connectwise-manage-mcp, kaseya-spanning-backup-mcp, knowbe4-mcp, ninjaone-mcp,
-   paylocity-mcp, threatlocker-mcp, vanta-mcp).
+   paylocity-mcp, vanta-mcp).
 
 What would unblock it, in order:
 - Publish the `mcp_node/node-*` client libraries to npm.

@@ -335,6 +335,8 @@ def _harvest(data):
             atlas_phase.hook_note_uncredited(root, sid, "a later run of the check may have passed; run the check again")
         return
     call, block, at = last
+    if at is not None and doc.get("cycles") and at + 1 < doc.get("created_at", 0):
+        return  # the last task's red run
     if at is None or at + 1 <= _newest_test_edit(root):  # transcript stamps may be whole seconds
         import atlas_phase
 
@@ -344,17 +346,31 @@ def _harvest(data):
     _red({**call, "error": err, "tool_use_id": block["tool_use_id"]}, root, sid, doc, ("theory", "test"))
 
 
-def catch_up(data, root, sid, need):
+def catch_up(data, root, sid, need, no_code=False):
     """Move the ledger toward `need` as far as its artifacts allow (atlas_phase.settle) and return it. A red run
     made before the plan named it is credited from this session's transcript on the way, as around an
-    atlas_phase.py call."""
+    atlas_phase.py call. `no_code` is the Stop hook's word, see atlas_phase.settle."""
     import atlas_phase
 
-    doc = atlas_phase.settle(root, sid, need)
+    doc = atlas_phase.settle(root, sid, need, no_code)
     if doc and doc["phase"] in ("theory", "test") and not (doc.get("check") or {}).get("red"):
         _harvest(data)
-        doc = atlas_phase.settle(root, sid, need)
+        doc = atlas_phase.settle(root, sid, need, no_code)
     return doc
+
+
+_RECORDS_PLAN = re.compile(r"\b(?:record-plan|record-theory|record-stages|name-check)\b")
+
+
+def reopen_for_next_task(data, root, sid):
+    """Start the ledger again when this session's last task is done and the owner has asked for something since.
+    Called where the new task first changes code or records its plan. True when it did."""
+    import atlas_phase
+
+    if data.get("agent_id") or data.get("agent_type") or not atlas_phase.waits_for_next_task(atlas_phase.load_checked(root, sid)[0]):
+        return False
+    atlas_phase.hook_reopen(root, sid)
+    return True
 
 
 def _runs_phase_cli(data):
@@ -395,20 +411,26 @@ def _green(data, root, sid, doc):
 def _verifier_finding_id(data):
     """The finding id when this PostToolUse is an atlas:verifier subagent's own successful run of
     `python3 .../atlas_finding.py ... --status verified` (optionally inside `lean-ctx -c '...'`), else None.
-    agent_id and agent_type are written by the host, so the lead cannot claim them; the command must BE the
-    script run (an echo or a python -c that mentions it does not match)."""
+    agent_id and agent_type are written by the host, so the lead cannot claim them; one command of the
+    line must BE the script run (an echo or a python -c that mentions it does not match). The credit counts
+    only with a signed row of that id (atlas_phase._verified_finding)."""
     import shlex
+
+    import bash_advisor
     import gate_rerun
 
     if not data.get("agent_id") or data.get("agent_type") != "atlas:verifier":
         return None
+    segments = []
     for cmd in gate_rerun.shell_commands(data.get("tool_name") or "", data.get("tool_input")):
         try:
             argv = shlex.split(cmd)
-            if len(argv) == 3 and os.path.basename(argv[0]) == "lean-ctx" and argv[1] == "-c":
-                argv = shlex.split(argv[2])
         except ValueError:
             continue
+        if len(argv) == 3 and os.path.basename(argv[0]) == "lean-ctx" and argv[1] == "-c":
+            cmd = argv[2]
+        segments.extend(bash_advisor._command_segments(cmd))
+    for argv in segments:
         if len(argv) < 2 or not os.path.basename(argv[0]).startswith("python") or os.path.basename(argv[1]) != "atlas_finding.py":
             continue
         flags = {}
@@ -436,6 +458,26 @@ def _note_verifier(data, event):
         atlas_phase.hook_note_verified(root, sid, fid, data["agent_id"], data.get("tool_use_id") or "")
 
 
+def _shows_a_file(data):
+    """True when a shell call prints a file that it names (`cat a.py`, also inside a loop). Text piped in is no file."""
+    import bash_advisor
+    import gate_rerun
+
+    for cmd in gate_rerun.shell_commands(data.get("tool_name") or "", data.get("tool_input")):
+        for argv in bash_advisor._command_segments(cmd):
+            argv = argv[1:] if argv[0] == "do" else argv
+            cut = next((i for i, a in enumerate(argv) if a and set(a) <= set("<>")), len(argv))
+            name, args = os.path.basename(argv[0]) if argv else "", argv[1:cut]
+            files = [a for a in args if not re.fullmatch(r"-.*|\+?\d+", a)]
+            if name == "sed":
+                if "-n" not in args or any(a.startswith(("-i", "--in-place")) for a in args):
+                    continue
+                files = files[1:]  # the first is sed's own script
+            if files and name in ("cat", "head", "tail", "nl", "bat", "sed"):
+                return True
+    return False
+
+
 def _post(data, event):
     _note_verifier(data, event)
     live = _live_ledger(data)
@@ -448,7 +490,7 @@ def _post(data, event):
         return
     import atlas_phase
 
-    if re.fullmatch(_READ_TOOLS, tool):
+    if re.fullmatch(_READ_TOOLS, tool) or _shows_a_file(data):
         atlas_phase.hook_note_read(root, sid)
     _green(data, root, sid, doc)
     if _runs_phase_cli(data):  # name-check just ran
@@ -477,6 +519,8 @@ def _pre(data):
         if status == "ok" and data.get("recall_route") is False:  # omp names its live tools: there is no claude-mem search to ask for
             atlas_phase.hook_note_no_recall(sid)
         if _runs_phase_cli(data):  # before `advance` reads the ledger
+            if status == "ok" and _RECORDS_PLAN.search(str((data.get("tool_input") or {}).get("command") or "")):
+                reopen_for_next_task(data, root, sid)
             _harvest(data)
     except Exception as exc:  # noqa: BLE001 -- a capture bug must not skip the gate below
         _fault(exc)
@@ -579,8 +623,10 @@ def on_user_prompt(data, prompt):
         doc = atlas_phase.hook_init(root, sid)
         if doc.get("defaulted") and doc.get("effort") == "high":  # an older version's default, not a classification
             atlas_phase.update(root, sid, lambda d: d.update(effort="medium"))
+        if doc.get("phase") == "done":
+            atlas_phase.hook_next_prompt(root, sid)
         first = next((ln for ln in prompt.splitlines() if ln.strip()), "").rstrip()
-        if first.lstrip().startswith("/"):
+        if first.lstrip().startswith("/") or prompt_optimizer_core.is_loop_prompt(prompt):
             return notice
         sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
         explicit = _APPROVE.match(first)
@@ -617,21 +663,30 @@ def _omp_first_prompt(data):
 def plan_hint(data, nudge):
     """For a prompt just routed to a class that edits code: the one call that opens the first edit, so the
     lead does not learn it from a refused edit. "" when there is no ledger or the plan is recorded."""
-    m = re.search(r"\bRoute ([a-z-]+)/", nudge or "")
+    m = re.search(r"\bRoute ([a-z-]+)/([a-z]+)", nudge or "")
     if not m or _skipped():
         return ""
+    import atlas_loop
     import atlas_phase
 
     live = _live_ledger(data) or _omp_first_prompt(data)
     if live is None:
         return ""
     root, sid, doc = live
-    if "implement" not in atlas_phase._path_for(m.group(1)) or doc.get("phase") not in ("research", "theory") \
-            or (doc.get("check") or {}).get("cmd"):
+    high = ""
+    if m.group(2) == "high" and "implement" in atlas_phase._path_for(m.group(1)) and not atlas_loop.team_mode():
+        # In team mode the high-effort dispatch itself raises the run; the main loop has none before its edits.
+        if not os.path.exists(atlas_phase.ledger_path(root, sid)):  # omp's first prompt
+            atlas_phase.hook_init(root, sid)
+        atlas_phase.hook_raise_high(root, sid)
+        high = " This is high-effort work: show the owner the plan and get one go-ahead before the first edit."
+    new_task = atlas_phase.waits_for_next_task(doc)
+    if "implement" not in atlas_phase._path_for(m.group(1)) or not new_task and (
+            doc.get("phase") not in ("research", "theory") or (doc.get("check") or {}).get("cmd")):
         return ""
     return ("[atlas] phase gate: before the first code edit or edit seat, read the code, run the failing check alone "
             "in Bash, then record the plan in one call: " + atlas_phase._plan_cmd(sid)
-            + ". The phases then move by themselves; `advance` calls are not needed.")
+            + ". The phases then move by themselves; `advance` calls are not needed." + high)
 
 
 def main():
