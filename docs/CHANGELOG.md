@@ -1,5 +1,62 @@
 # Changelog
 
+## atlas 19.4.1, marketplace 6.19.1 - 2026-12-29: the doctor stops counting gate refusals as failures
+
+### Fixed
+- The doctor no longer counts phase gate refusals (`DENY (phase gate) - ...`) as tool failures (atlas). Before, they put `atlas:explorer` and `atlas:verifier` at a 44% and 50% error rate. Maintenance corrects rows already stored.
+
+## atlas 19.4.0, marketplace 6.19.0 - 2026-12-29: one prompt, built, used and looked at before you get it
+
+### Added
+- Build loop (atlas, `atlas-orchestrate/references/build-loop.md`): how Atlas makes a new app, page, game, tool or report from one prompt. Decide what it is, build it whole, use it like its owner, look at screenshots, fix, one independent check, deliver from a clean folder. Modelled on what Claude Duet was seen to do with the same prompts.
+- The card shows `Looks` (atlas): how many screenshots of the work there are and what the newest one shows. The board gives its path.
+
+### Changed
+- A folder without source code (atlas) no longer needs a failing test before its first file. Before, the phase gate refused the first complete version of every new app. High effort still asks for your go-ahead, and an independent verifier still closes the work.
+
+### Fixed
+- On omp (atlas) the plan now shows on the card, and on the board the gates read, in a project without a `docs/` folder. Before, a new project showed no steps, and its first verifier was refused for having no board plan.
+
+## atlas 19.3.0, marketplace 6.18.0 - 2026-12-29: rules that Atlas learns and tests by itself
+
+### Added
+- Learning loop (atlas): a command that cannot run in two sessions becomes a one-line rule. Half of the sessions start with it, and it is kept or dropped by the result. A dropped rule is written another way, and ways that worked before are drawn more often. In the real Pi with a scripted model that repeats one mistake: 30 of 30 sessions before, 45 of 150 with the loop. `ATLAS_LEARN=off` stops it.
+- `/atlas-learn` on Pi (atlas) (`ctrl+alt+l`, or a click on the rules in the footer): rules with their counts, failures, how it learns, and buttons to keep, pause, drop, try again, undo, write a rule or ask your model for one. `ATLAS_PI_LEARN=off` leaves the screen out.
+- A mark in Pi's `/tree` on the reply whose checks passed (atlas).
+
+### Changed
+- A contract reminder no longer graduates on prompts that changed no code (atlas). Before, five of them were enough.
+- The gate runs Pi's tests one process per file, four at a time: 14 s instead of 45 s.
+
+### Fixed
+- On Pi a hook that rewrote an agent's brief put it into a `resume` call too, and the resume was refused (atlas).
+- Pi's tests find the installed Pi instead of one version's path.
+- A hook test no longer adds a row to this project's own quality record.
+
+### Security
+- The git guard refuses an agent's writes to the learning record and the commands that are the owner's (atlas).
+
+## atlas 19.2.0, marketplace 6.17.0 - 2026-12-28: silent failures, and a git guard that follows the command
+
+### Added
+- Doctor check `pi-install` (atlas): warns when Pi's own copy of the plugin has another version, and names the update command.
+
+### Fixed
+- The design check and the standards reminder skipped files directly in a folder on Python before 3.13 (atlas): `src/**/*.css` missed `src/a.css`. Both now use one matcher that works the same on every version.
+- The self-fix scheduler failed on every run once the folder the dashboard was started in had been deleted (atlas). It now moves to the home folder, and a failed run logs where it failed.
+- On Pi the Stop gate said nothing was running while `bg_run` jobs ran (atlas). Pi now sends its running jobs with the Stop event.
+- A team left behind by another session no longer holds this session's phase gate (atlas). Before, one dead team kept every session in the project at `implement`, and no verifier could start.
+- A passing `bun test` counts as the green run of the named check (atlas). Before, its summary was not understood, so the phase gate stayed at `implement`.
+- A check named at `implement`, as for a second fix in one session, gets its failing run credited there (atlas). Before, only the `test` phase took one, so the phase gate could never leave `implement`.
+- `spawn-team` without a class or effort, or with an unknown one, no longer crashes the phase gate (atlas). A crash there switched the gate off for that call.
+- On Pi a hook that crashes, times out or answers with unreadable text leaves a row in the hook fault log (atlas), which the doctor reads. The call still goes through.
+- The git guard judges `cd <repo> && git ...` by the repo named (atlas). Before, a commit in a scratch repo was refused, and a commit on another repo's protected branch was let through. Where the shell could still move elsewhere, the session's folder decides, as before.
+- The git guard follows the branch switches in a command (atlas): `switch`, `checkout`, `-`, `symbolic-ref` and `worktree add`. Before, `git switch main && git commit` on a feature branch was let through. Steps joined by `;` or `||` may fail, so every branch they name is judged; a name only the shell knows, as in `git switch $B`, is refused for a commit in the same command when the default branch is protected.
+- The git guard refuses a forced reset of a protected branch (atlas): `git switch -C main`, `git checkout -B main` and `git branch -f main`.
+- Sessions run in a temp folder no longer count in the doctor's friction and tool error rates (atlas).
+- Telemetry counts Pi sessions as `session.pi` (atlas); they were counted as omp. Until the server is redeployed with the new key list it drops this one key and keeps the rest.
+- Telemetry server: a Blob store connected through `BLOB_STORE_ID` is used. With no storage set up, every read and write fails with `no storage configured`; before, reads looked like an empty week. Takes effect at the next deploy.
+
 ## atlas 19.1.1, marketplace 6.16.1 - 2026-12-28: fewer needless refusals, and a gateway fix
 
 ### Changed

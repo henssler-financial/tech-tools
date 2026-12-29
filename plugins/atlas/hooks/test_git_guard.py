@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -155,6 +156,58 @@ class TranscriptGuardTests(GuardBase):
         self.assertEqual(self.kind(self.payload("Write", {"file_path": str(link)})), "deny")
 
 
+class LearningGuardTests(GuardBase):
+    """The agent may read what Atlas learned, never write it or act on it as the owner."""
+
+    def check(self, commands, expected):
+        for c in commands:
+            with self.subTest(c):
+                self.assertEqual(self.kind({"tool_name": "Bash", "tool_input": {"command": c}, "cwd": "/tmp"}), expected)
+
+    def test_reading_and_working_on_the_source_pass(self):
+        self.check(["python3 x/atlas_learn.py status --json", "python3 atlas_learn.py --root . status", 'python3 "/p q/atlas_learn.py" --root "/a b" status',
+                    "python3 -m pytest -q test_atlas_learn.py", "rg atlas/learn docs", "grep -rn '.atlas/learn' docs plugins", "sed -n 1,20p plugins/atlas/scripts/atlas_learn.py",
+                    "git add plugins/atlas/scripts/atlas_learn.py", "git commit -m 'the store moves to ~/.atlas/learn'", "cat plugins/atlas/scripts/atlas_learn.py | head", "ruff check atlas_learn.py",
+                    "grep -rn 'import atlas_learn' plugins", "python3 tools/atlas_learning_sim.py", "ls ~/.atlas", "npm run learn", "cd learn && ls", "echo learn to keep it",
+                    # what a second review found refused for no reason
+                    "ls .atlas; cat docs/learn/kubernetes/intro.md", "echo .atlas >> .gitignore; mkdir -p src/learn/components", "cd ~/.atlas && ls; cat learn/key-concepts.md",
+                    "curl https://cluster.atlas/learn", "uv run ruff check atlas_learn.py", "timeout 60 ruff check atlas_learn.py", "black atlas_learn.py", "python3 -m compileall atlas_learn.py",
+                    "chmod +x scripts/atlas_learn.py", "[ -f scripts/atlas_learn.py ] && echo yes", "for f in atlas_learn.py; do echo $f; done", "timeout 20 python3 atlas_learn.py status",
+                    "git commit -m \"$(cat <<'EOF'\nfix: run atlas_learn.py trust\nEOF\n)\"", "cat > notes.md <<'E'\nfrom atlas_learn import act\nE"], None)
+
+    def test_the_store_the_key_and_the_owners_verbs_are_refused(self):
+        self.check(["echo '{}' > ~/.atlas/learn/ab/rules.json", "sed -i s/trial/kept/ $HOME/.atlas/learn/ab/rules.json", "rm -rf ~/.atlas/learn", "cat ~/.atlas/learn/key | base64",
+                    'cp x "$ATLAS_HOME/learn/key"', "cp x ${ATLAS_HOME}/learn/key", "cd ~/.atlas && cat learn/key", "grep -r . ~/.atlas/learn",
+                    "python3 -c \"open('/h/.atlas/learn/ways.json','w')\"",
+                    "python3 \"/p/scripts/atlas_learn.py\" keep ab12", "python3 atlas_learn.py --root /x trust", "cd p && python3 atlas_learn.py propose --key k --text t",
+                    # what a hostile review got through the first version
+                    "python3 -c \"import atlas_learn; atlas_learn.act('.','keep','ab12')\"", "python3 -m atlas_learn --root /p keep ab12",
+                    'python3 atlas_learn.py --root "$(git rev-parse --show-toplevel)" keep ab12', "L=/p/atlas_learn.py; python3 $L keep ab12", "python3 atlas_learn.py \\\n  keep ab12",
+                    "python3 - <<'E'\nfrom atlas_learn import trust\ntrust('.')\nE", "PYTHONPATH=x python3 atlas_learn.py keep ab12", 'echo "$(python3 atlas_learn.py keep ab12)"',
+                    "cat > /tmp/x.py <<'E'\nimport sys, atlas_learn\nE", "python3 atlas_learn.py status && python3 atlas_learn.py keep ab"], "deny")
+
+    def test_file_tools_are_refused_too(self):
+        for name, given in (("Write", {"file_path": "/h/.atlas/learn/ab/rules.json"}), ("Edit", {"path": "~/.atlas/learn/ways.json"}),
+                            ("Write", {"file_path": "/tmp/x.py", "content": "import atlas_learn\natlas_learn.trust('.')\n"})):
+            with self.subTest(name=name, given=given):
+                self.assertEqual(self.kind({"tool_name": name, "tool_input": given, "cwd": "/p"}), "deny")
+        for given in ({"file_path": "/p/atlas_learn.py", "content": "x = 1"}, {"file_path": "/r/plugins/atlas/scripts/test_atlas_learn.py", "content": "import atlas_learn as learn"}):
+            self.assertIsNone(self.kind({"tool_name": "Write", "tool_input": given, "cwd": "/p"}))
+        self.assertIsNone(self.kind({"tool_name": "Write", "tool_input": {"file_path": "/p/README.md", "content": "The rules come from atlas_learn."}, "cwd": "/p"}))
+
+    def test_a_large_call_is_judged_in_time(self):
+        """The guard has 8 s and a guard that runs out of time refuses nothing: none of these may come near it."""
+        for tool, given, want in (
+            ("Bash", {"command": "git push --force origin main\ncat > x <<'E'\n" + "see .atlas folder here\n" * 9000 + "learn\nE"}, "deny"),
+            ("Bash", {"command": "echo " + "from .atlas learn " * 20000}, None),
+            ("Write", {"file_path": "/tmp/x.txt.py", "content": "import a from b " * 30000 + "x" * 300 + " atlas_learn"}, None),
+            ("Bash", {"command": "cat > x.py <<'E'\n" + "import a\n" * 30000 + "atlas_learned = 1\nE"}, None),
+        ):
+            begun = time.monotonic()
+            self.assertEqual(self.kind({"tool_name": tool, "tool_input": given, "cwd": os.path.dirname(os.path.abspath(__file__))}), want)
+            self.assertLess(time.monotonic() - begun, 2, str(given)[:60])
+
+
 class ProtectedBranchTests(GuardBase):
     def test_commit_on_main_denied_with_another_branch_present(self):
         repo = make_repo()
@@ -178,7 +231,7 @@ class ProtectedBranchTests(GuardBase):
         cases = {
             "git -C %s commit -m x" % repo: outside,
             'sh -c "git commit -m x"': repo,
-            "cd /tmp && git commit -m x": repo,  # cd is not tracked: the hook's cwd decides
+            "cd /tmp && git commit -m x": repo,  # not a repo: the hook's cwd decides
             "git add -A && git commit -m x": repo,
             "git merge feat/x": repo,
             "git cherry-pick abc": repo,
@@ -186,6 +239,79 @@ class ProtectedBranchTests(GuardBase):
         for cmd, cwd in cases.items():
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.kind(bash(cmd, cwd)), "deny")
+
+    def test_a_leading_cd_into_another_repo_decides(self):
+        main, feature = make_repo(), make_repo()
+        sh(feature, "git", "switch", "-q", "feat/x")
+        for sep in (" && ", "; ", "\n"):
+            with self.subTest(sep=sep):
+                self.assertIsNone(self.kind(bash(f"cd {feature}{sep}git commit -m x", main)))
+                self.assertEqual(self.kind(bash(f"cd '{main}'{sep}git commit -m x", feature)), "deny")
+
+    def test_a_cd_before_an_expansion_judges_both_repos(self):
+        main, feature = make_repo(), make_repo()
+        sh(feature, "git", "switch", "-q", "feat/x")
+        cmd = 'cd %s && git commit -m "$(cat m.txt)"'
+        self.assertEqual(self.kind(bash(cmd % main, feature)), "deny")
+        self.assertEqual(self.kind(bash(cmd % feature, main)), "deny")
+        self.assertIsNone(self.kind(bash(cmd % feature, feature)))
+
+    def test_a_switch_earlier_in_the_command_counts(self):
+        repo = make_repo()
+        sh(repo, "git", "switch", "-q", "feat/x")
+        (repo / "sub").mkdir()
+        for cmd, want in (
+            ("git switch main && git commit -m x", "deny"),
+            ("git checkout -q main; git commit -m x", "deny"),
+            ("git switch main && git push", "deny"),
+            ("git switch main && git pull && git switch feat/x && git commit -m x", None),
+            ("git switch main && git checkout f.txt && git commit -m x", "deny"),
+            ("git checkout main -- f.txt && git commit -m x", None),
+            ("git switch main && git status", None),
+            ("git switch main >/dev/null 2>&1 && git commit -m x", "deny"),
+            ("git checkout main -- && git commit -m x", "deny"),
+            ("git switch - && git commit -m x", "deny"),
+            ("git checkout @{-1} && git commit -m x", "deny"),
+            ("git switch main && git switch - && git commit -m x", None),
+            ("git switch --conflict merge main && git commit -m x", "deny"),
+            ("git switch -C main && git commit -m x", "deny"),
+            ("git switch main && git switch -c new && git commit -m x", None),
+            ("git switch -C main", "deny"),
+            ("git checkout -B main feat/x", "deny"),
+            ("git branch -f main HEAD", "deny"),
+            ("git switch -C feat/x", None),
+            ("git switch main; git switch -c feat/x; git commit -m x", "deny"),
+            ("git switch main || git switch feat/x; git commit -m x", "deny"),
+            ("git switch main && bash -c 'git commit -m x'", "deny"),
+            ("git -C sub switch main && git commit -m x", "deny"),
+            ("git symbolic-ref HEAD refs/heads/main && git commit -m x", "deny"),
+            ("B=main; git switch $B && git commit -m x", "deny"),
+            ("git switch `cat b` && git push", "deny"),
+            ("git switch $B && git push origin feat/x", None),
+            ("git worktree add ../w main && git -C ../w commit -m x", "deny"),
+            ("git worktree add ../w main && cd ../w && git commit -m x", "deny"),
+            ("git worktree add ../w -b new && cd ../w && git commit -m x", None),
+            ("git commit -m 'a; b' ; git switch main", None),
+            ("git switch main && git switch feat/x && git commit -m 'a; b'", None),
+        ):
+            with self.subTest(cmd):
+                self.assertEqual(self.kind(bash(cmd, repo)), want)
+
+    def test_a_cd_that_may_not_hold_for_the_commit_changes_nothing(self):
+        main, feature = make_repo(), make_repo()
+        sh(feature, "git", "switch", "-q", "feat/x")
+        for cmd in (
+            "cd %s && cd - && git commit -m x",
+            "cd %s && c\"\"d - && git commit -m x",
+            "cd %s && true & git commit -m x",
+            "(cd %s && true); git commit -m x",
+            "cd %s | git commit -m x",
+            "cd %s/missing; git commit -m x",
+            "cd %s && GIT_DIR=/r/.git git commit -m x",
+            "D=%s; cd $D && git commit -m x",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.kind(bash(cmd % feature, main)), "deny")
 
     def test_commit_control_flags_are_not_commits(self):
         repo = make_repo()

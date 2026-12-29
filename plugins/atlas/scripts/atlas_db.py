@@ -1693,6 +1693,7 @@ def insert_tool_call(conn, session_id, t):
 DENY_MARKERS = (
     "Atlas enforcement:",
     "[atlas gate]",
+    "DENY (phase gate) - ",
     "DENY - ",
     "Task execution failed: DENY",
     # Other policy blocks; each is a start-of-text phrase, never a loose substring.
@@ -2038,6 +2039,13 @@ def tmp_sessions_sql():
         + " OR ".join("transcript_path LIKE ? ESCAPE '\\'" for _ in likes),
         likes,
     )
+
+
+def lab_sessions_sql():
+    """tmp_sessions_sql plus sessions that ran in a temp folder but keep their transcript under ~/.claude."""
+    sub, args = tmp_sessions_sql()
+    roots = ("/tmp/%", "/private/tmp/%", "/var/folders/%", "/private/var/folders/%")
+    return sub + " OR cwd LIKE ?" * len(roots), [*args, *roots]
 
 
 def purge_tmp_sessions(conn, apply=False, tmp_roots=None):

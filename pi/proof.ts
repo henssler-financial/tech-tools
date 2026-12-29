@@ -174,6 +174,7 @@ export function registerProof(view: Pick<ExtensionAPI, "on">, pi: ExtensionAPI) 
 	if (process.env.ATLAS_PI_WORKER || knobOff("ATLAS_PI_PROOF")) return;
 	let tuiLib: typeof import("@earendil-works/pi-tui") | undefined;
 	let claim = "";
+	let marked = 0; // edits already proven when the last mark was set
 	let refresh = () => {};
 	state = fresh();
 
@@ -193,6 +194,7 @@ export function registerProof(view: Pick<ExtensionAPI, "on">, pi: ExtensionAPI) 
 		} catch {
 			// an unreadable branch starts clean
 		}
+		marked = proofNow().state === "proven" ? state.edits : 0;
 		publish();
 	};
 	view.on("session_start", rebuild);
@@ -229,6 +231,15 @@ export function registerProof(view: Pick<ExtensionAPI, "on">, pi: ExtensionAPI) 
 		}
 		const code = exitCodeOf(event, event.content.map((c: any) => (c.type === "text" ? c.text : "")).join("\n"));
 		add({ k: "check", check, result: event.isError || (code ?? 0) !== 0 ? "fail" : counts ? "pass" : "masked", at: Date.now() });
+	});
+
+	// A mark in /tree on the reply that ends proven work, to go back to; a label the owner set stays. The turns before it
+	// only call tools, and /tree does not list those.
+	view.on("turn_end", (event: any, ctx) => {
+		const proven = proofNow().state === "proven" ? state.edits : 0;
+		if (!proven || proven === marked || event.toolResultEntryIds?.length) return;
+		marked = proven;
+		if (event.messageEntryId && !ctx.sessionManager.getLabel(event.messageEntryId)) pi.setLabel(event.messageEntryId, `checks passed: ${state.last!.check.slice(0, 40)}`);
 	});
 
 	view.on("message_end", (event: any) => {

@@ -1,5 +1,5 @@
 // Run: bun test ./pi/   (no Pi install needed: a fake ExtensionAPI and a temp plugin root)
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,6 +7,9 @@ import { claudeCall, skillRead } from "./claude-shape.ts";
 import { isPackageChild, leadEnded, leadStarted } from "./child.ts";
 import { registerGates, registerHooks } from "./hooks.ts";
 import { Transcript } from "./transcript.ts";
+import { usePi } from "./installed-pi.ts";
+
+await usePi(mock);
 
 const FAKE = `import json, os, sys, time
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
@@ -140,6 +143,24 @@ test("a crash, a timeout and unreadable output allow", async () => {
 	expect(Date.now() - started).toBeLessThan(3000);
 });
 
+test("a hook that breaks leaves a row in the fault log, and a quiet hook does not", async () => {
+	const file = join(plugins, "home", "hook-faults.jsonl");
+	const faults = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+	await call("read", { path: "a" });
+	expect(faults()).toEqual([]);
+	behave({ pre: { exit: 1, err: "boom" } });
+	await call("read", { path: "a" });
+	behave({ pre: { out: "not json" } });
+	await call("read", { path: "a" });
+	put("atlas/hooks/hooks.json", JSON.stringify({ hooks: { PreToolUse: [group("*", cmd("slow", { timeout: 0.3 }))] } }));
+	behave({ slow: { sleep: 5 } });
+	load();
+	await call("read", { path: "a" });
+	await Bun.sleep(200); // the killed child closes too: one fault, not two
+	expect(faults().map((f) => f.type)).toEqual(["HookExit", "HookOutput", "HookTimeout"]);
+	expect(faults()[0].error).toContain("boom");
+	expect(faults()[0].hook).toContain("fake.py");
+});
 test("Pi tool names map to Claude names", () => {
 	const name = (tool: string, input: Record<string, unknown> = {}) => claudeCall(tool, input, "/w", plugins).tool_name;
 	for (const [pi, claude] of [["bash", "Bash"], ["read", "Read"], ["edit", "Edit"], ["write", "Write"], ["grep", "Grep"], ["find", "Glob"], ["ls", "LS"], ["powershell", "PowerShell"]])
@@ -179,6 +200,9 @@ test("atlas_agent is Agent, and a hook's updatedInput prompt rewrites the task",
 	const input = { agent: "explorer", task: "look" };
 	await call("atlas_agent", input);
 	expect(input.task).toBe("look\nCHANNEL: x");
+	const resumed = { resume: "run-1" };
+	await call("atlas_agent", resumed);
+	expect(resumed).toEqual({ resume: "run-1" }); // a brief beside the id would make atlas_agent refuse it
 });
 
 test("post hooks add context, failures go to PostToolUseFailure, async hooks do not block", async () => {
@@ -201,6 +225,28 @@ test("session boot and prompt context reach the system prompt sections", async (
 	expect(log().filter((r) => r.tag === "boot")).toHaveLength(1);
 	expect(log().find((r) => r.tag === "boot")!.payload.source).toBe("clear");
 	expect(log().find((r) => r.tag === "prompt")!.payload.prompt).toBe("do it");
+});
+
+test("Stop lists this process's running bg_run jobs, as Claude's background_tasks", async () => {
+	const task = (dir: string, id: string, fields: object) =>
+		put(`.pi/tasks/${dir}/${id}.json`, JSON.stringify({ id, name: `job ${id}`, status: "running", pid: process.pid, isAgent: false, ...fields }));
+	const mine = `sid-1-${process.pid}`;
+	task(mine, "b1", {});
+	task(mine, "b2", { isAgent: true });
+	task(mine, "b3", { status: "completed" });
+	task(mine, "b4", { pid: 2 ** 30 }); // its process is gone
+	task("sid-1-1", "b5", {}); // an earlier Pi process of this session
+	put(`.pi/tasks/${mine}/b6.json`, "{");
+	await settle();
+	expect(log().find((r) => r.tag === "stop")!.payload.background_tasks).toEqual([
+		{ id: "b1", type: "shell", status: "running", description: "job b1" },
+		{ id: "b2", type: "subagent", status: "running", description: "job b2" },
+	]);
+});
+
+test("Stop lists no background tasks when none were started", async () => {
+	await settle();
+	expect(log().find((r) => r.tag === "stop")!.payload.background_tasks).toEqual([]);
 });
 
 test("a Stop block sends the reply back until the hook lets it through, 8 times at most", async () => {

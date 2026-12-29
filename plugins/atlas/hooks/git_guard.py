@@ -45,6 +45,7 @@ _REASON_CLASSES = frozenset(
     ("protected", "cap", "pr", "branch", "worktree", "force", "unread", "other")
 )
 _COMMITTERS = {"commit", "merge", "cherry-pick", "revert", "am"}
+_MOVERS = {"checkout", "switch", "symbolic-ref"}
 _NO_COMMIT_FLAGS = {
     "--abort",
     "--quit",
@@ -247,12 +248,156 @@ def _note_branch(root, name: str, payload: dict, g) -> None:
     g.note_created(root, name, whose, session=str(payload.get("session_id") or ""))
 
 
+_CD = lre(r"""\s*cd\s+(?P<dir>'[^']+'|"[^"$`\\]+"|[^\s'"$`\\~*?\[{;&|()<>-][^\s'"$`\\*?\[{;&|()<>]*)[ \t]*(?:&&|;|\n)(?P<rest>.*)""", re.S)
+# what can move or redirect git again after that cd: another cd, a sourced file, git's own dir options
+_MOVES = lre(r"\b(?:cd|chdir|pushd|popd|eval|source|env|sudo|GIT_\w+)\b|--(?:git-dir|work-tree)|(?:^|[\s;&|(])\.\s")
+
+
+def _cd_bases(command: str, cwd: str, g) -> list:
+    """The folders a git command in this line may run in: the hook's cwd, or the one a leading `cd <dir>` names.
+    Only a plain cd into an existing repo counts. Where the shell may still move it, the hook's cwd is judged."""
+    m = _CD.match(command)
+    target = m and _resolve_cwd(cwd, m.group("dir").strip("'\""))
+    if not target or not os.path.isdir(target):
+        return [cwd]
+    try:
+        g.repo_root(target)
+    except g.GitError:
+        return [cwd]
+    rest = m.group("rest")
+    plain = re.sub(r"[\"'\\]", "", rest)
+    if _MOVES.search(plain) or re.search(r"(?<![&>])&(?![&>])", plain):
+        return [cwd]
+    # an expansion (`-m "$(cat ...)"`) can hide a move: both folders must allow it
+    return [cwd, target] if re.search(r"[$`]", rest) else [target]
+
+
+_UNREAD = "$?"  # a branch name only the running shell knows: `git switch $B`
+# text the parser reads out of order, or that may run more than once
+_NESTED = lre(r"\b(?:\w*sh\s+-\w*c|eval|xargs|for|while|until|lean-ctx)\b|-exec|\(\)")
+
+
+class _Landed:
+    """The branches that switches and new worktrees in one command may put its later commits on."""
+
+    def __init__(self, command: str, g):
+        bare = re.sub(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", "''", command, flags=re.S)
+        self.g, self.command = g, command
+        self.nested = bool(_NESTED.search(bare))
+        # joined only by &&, each step ran: the last switch decides. Else one may have failed, so each one counts.
+        self.sure = not self.nested and not re.search(r"\|\||;|(?<![&>])&(?![&>])|\n", bare.strip())
+        self.moves: dict = {}  # work tree -> the branches it moved to, in order
+        self.added: list = []  # (repo, folder, branch) of each `worktree add`
+
+    def _tree(self, here: str) -> str:
+        p = self.g.git(here, "rev-parse", "--show-toplevel", check=False)
+        return p.stdout.strip() if p.returncode == 0 else here
+
+    def _exists(self, here: str, name: str) -> bool:
+        """A local branch, or a remote one that git makes a local branch of."""
+        refs = self.g.git(here, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", check=False)
+        return any(r == "refs/heads/" + name or r.startswith("refs/remotes/") and r.split("/", 3)[3:] == [name]
+                   for r in refs.stdout.split())
+
+    def note(self, args: list, here: str) -> None:
+        try:
+            root = str(self.g.repo_root(here))
+        except self.g.GitError:
+            return
+        sub, words = args[0], []
+        rest = iter(args[1:])
+        for a in rest:
+            if ">" in a or "<" in a:  # a redirect and its target
+                next(rest, None)
+                if words and words[-1].isdigit():
+                    words.pop()
+            elif a in ("--conflict", "--reason"):
+                next(rest, None)
+            else:
+                words.append(a)
+        if words[-1:] == ["--"]:  # `checkout main --` still names a branch
+            words.pop()
+        names = [w for w in words if w == "-" or not w.startswith("-")]
+        unread = any(c in n for n in names for c in "$`") or not names and "`" in self.command
+        detach = "--detach" in words or "-d" in words
+        if sub == "worktree":
+            names = names[1:]  # after "add"
+            if names and not detach:
+                branch = _new_branch(args) or (names[1] if len(names) > 1 else os.path.basename(names[0].rstrip("/")))
+                self.added.append((root, _resolve_cwd(here, names[0]),
+                                   _UNREAD if set(branch) & set("$`") else branch))
+            return
+        if sub == "symbolic-ref":
+            if len(names) != 2 or names[0] != "HEAD":
+                return
+            to = _UNREAD if unread else names[1].removeprefix("refs/heads/")
+        elif _new_branch(args):
+            to = _new_branch(args) or ""
+            forced = "-B" in words or "-C" in words or any(w.startswith("--force-create") for w in words)
+            if set(to) & set("$`"):
+                to = _UNREAD
+            elif not forced and self._exists(here, to):
+                return  # git refuses to create it, so nothing moves
+        elif "--" in words or len(names) > 1:
+            return  # a file checkout moves nothing
+        elif unread:
+            to = _UNREAD
+        elif detach:
+            to = ""
+        elif not names:
+            return
+        else:
+            to = names[0]
+        moves = self.moves.setdefault(self._tree(here), [])
+        if to in ("-", "@{-1}"):
+            if len(moves) > 1:
+                to = moves[-2]
+            elif moves:
+                to = self.g.current_branch(here) or ""
+            else:
+                back = self.g.git(here, "rev-parse", "--abbrev-ref", "@{-1}", check=False)
+                to = back.stdout.strip() if back.returncode == 0 else ""
+        elif to.startswith("@{-"):
+            to = _UNREAD
+        elif to and to != _UNREAD and sub != "symbolic-ref" and not _new_branch(args) and not self._exists(here, to):
+            return  # a file, a tag or a typo
+        moves.append(to)
+
+    def branches(self, here: str) -> list:
+        """Where a commit in `here` may land, besides the branch it is on now."""
+        moves = self.moves.get(self._tree(here), []) if os.path.isdir(here) else []
+        # after `worktree add`, a later cd or -C may be in the new folder
+        return [b for b in dict.fromkeys((moves[-1:] if self.sure else moves) + [w[2] for w in self.added]) if b]
+
+    def new_tree_repo(self, here: str) -> str | None:
+        """The repo of a worktree this command is still to make, when `here` is inside it."""
+        return next((r for r, d, _ in self.added if os.path.join(here, "").startswith(os.path.join(d, ""))), None)
+
+    def check(self, root, action: str, branch: str, pol) -> dict:
+        if branch != _UNREAD:
+            return self.g.check_action(root, action, branch=branch, target=branch, policy=pol)
+        v = self.g.check_action(root, action, branch=self.g.default_branch(root), policy=pol)
+        if v["decision"] == "allow":
+            return v
+        return dict(v, reason="atlas git policy: this switches to a branch only the shell can name, which may be a "
+                    "protected one. Run the switch as its own command, then the %s." % action)
+
+
 def _bash_verdicts(command: str, cwd: str, g, payload: dict) -> list:
+    import itertools
+
     import bash_advisor as ba
 
-    out = []
-    for args, chdir in ba._git_invocations(command):
+    out, landed = [], _Landed(command, g)
+    steps = list(itertools.product(_cd_bases(command, cwd, g), ba._git_invocations(command)))
+    if landed.nested:
+        for base, (args, chdir) in steps:
+            if args[0] in _MOVERS or args[:2] == ["worktree", "add"]:
+                landed.note(args, _resolve_cwd(base, chdir))
+    for base, (args, chdir) in steps:
         sub = args[0]
+        if not landed.nested and (sub in _MOVERS or args[:2] == ["worktree", "add"]):
+            landed.note(args, _resolve_cwd(base, chdir))
         if sub not in _COMMITTERS and sub not in (
             "push",
             "checkout",
@@ -266,17 +411,23 @@ def _bash_verdicts(command: str, cwd: str, g, payload: dict) -> list:
         ):
             if not (sub == "worktree" and args[1:2] == ["add"]):
                 continue
-        here = _resolve_cwd(cwd, chdir)
+        here = _resolve_cwd(base, chdir)
         try:
             root = g.repo_root(here)
         except g.GitError:
-            continue
+            root = landed.new_tree_repo(here)
+            if root is None:
+                continue
+            here = root
         pol = g.load_policy(root)
         if sub in _COMMITTERS:
             if any(a in _NO_COMMIT_FLAGS for a in args[1:]):
                 continue
             br = g.current_branch(here)
             v = g.check_action(root, "commit", branch=br, policy=pol)
+            for b in landed.branches(here):
+                if v["decision"] == "allow":
+                    v = landed.check(root, "commit", b, pol)
             out.append(dict(v, verb="merge") if sub == "merge" else v)
         elif sub == "push":
             cur = g.current_branch(here)
@@ -296,6 +447,8 @@ def _bash_verdicts(command: str, cwd: str, g, payload: dict) -> list:
                     else None
                 )
             targets, force, delete, every = _push_targets(args[1:], cur, up)
+            for b in landed.branches(here):
+                targets += _push_targets(args[1:], b, b)[0]
             if every:
                 targets += [
                     b
@@ -310,6 +463,9 @@ def _bash_verdicts(command: str, cwd: str, g, payload: dict) -> list:
                     )
                 ]
             for t in dict.fromkeys(targets):
+                if t == _UNREAD:
+                    out.append(landed.check(root, "push", t, pol))
+                    continue
                 why = g.is_protected(root, t, pol)
                 if why and (force or delete) and pol["on_protected"] != "allow":
                     out.append(
@@ -329,6 +485,13 @@ def _bash_verdicts(command: str, cwd: str, g, payload: dict) -> list:
             name = _new_branch(args)
             if sub == "worktree" and args[1:2] == ["add"]:
                 v = g.check_action(root, "worktree", policy=pol)
+                if v["decision"] != "allow":
+                    out.append(v)
+                    continue
+            if name and g._ref_exists(root, g._full(name)) and (
+                    {"-B", "-C"} & set(args) or any(a.startswith("--force") for a in args)
+                    or sub == "branch" and "-f" in args):
+                v = g.check_action(root, "commit", branch=name, policy=pol)  # it moves that branch, as a commit does
                 if v["decision"] != "allow":
                     out.append(v)
                     continue
@@ -615,8 +778,119 @@ def _transcript_write(payload: dict) -> bool:
     return any(_writes(text, named, home) if shell else named(text) for shell, text in _commands(ti))
 
 
+# Every pattern here is bounded: a slow one would time the whole guard out, and a guard that times out lets all through.
+_LEARN_FOLDER = lre(r"(?:(?<![\w.-])\.atlas|ATLAS_HOME\}?)[\"']?/{1,3}learn(?![\w-])")
+_LEARN_INSIDE = lre(r"(?<![\w./-])learn/{1,3}(?:key|ways\.json|[0-9a-f]{10})(?![\w-])")
+_LEARN_SCRIPT = lre(r"(?<![\w-])atlas_learn\.py\b")
+# the module used from code: its functions do what the owner's verbs do
+_LEARN_MODULE = lre(r"\b(?:import|from)[ \t][^\n;]{0,200}?(?<![\w-])atlas_learn\b|import_module\([ \t]*[\"']atlas_learn"
+                           r"|(?<![\w-])atlas_learn[ \t]?\.[ \t]?(?:act|trust|propose|suggest|_\w{1,30})\b|(?<!\S)-m[ \t]{1,5}[\"']?atlas_learn\b")
+_LEARN_VERBS = lre(r"(?<![\w-])atlas_learn(?:\.py)?\b[^\n;|&]{0,300}?\b(?:keep|drop|pause|resume|undo|propose|suggest|trust|reset)\b")
+_MENTIONS = ("git", "gh", "echo", "printf")  # what they are given is text to them, not a file they open
+_SOURCE_TOOLS = frozenset({"cat", "ls", "head", "tail", "wc", "stat", "grep", "rg", "less", "file", "test", "[", "[[", "for", "sed", "awk", "nl", "diff", "cp", "mv", "find", "fd", "chmod",
+                           "md5sum", "sha256sum", "ruff", "black", "mypy", "pyright", "pytest", *_MENTIONS})
+_CODE_CHECKS = lre(r"\S*python[\d.]*\s+-m\s+(?:pytest|unittest|ruff|black|mypy|py_compile|compileall|coverage)\b")
+_LEARN_SOURCE = lre(r"(?:^|/)(?:plugins/atlas|tools|pi|docs|scripts|hooks)/|(?:^|/)test_\w+\.py$")
+_PROSE = lre(r"\.(?:md|mdx|txt|rst|json|ya?ml|html)$", re.I)
+_HEREDOC = lre(r"(?m)^(?P<head>[^\n]*)<<-?[ \t]*['\"]?(?P<end>\w+)['\"]?(?P<rest>[^\n]*)\n(?P<body>(?:(?![ \t]*(?P=end)\b)[^\n]*\n)*)")
+
+
+def _without_prose(command: str) -> str:
+    """The command without the here documents that are only text: a commit message, a file that is no script."""
+    def keep(m):
+        line = m["head"] + m["rest"]
+        prose = re.search(r"\$\(\s*cat\s*$", m["head"]) or re.search(r">\s*[\"']?[^\s\"'<>|;&]+\.(?:md|mdx|txt|rst|json|ya?ml|html)\b", line)
+        return m[0].replace(m["body"], "", 1) if prose and m["body"] else m[0]
+
+    return _HEREDOC.sub(keep, command)
+
+
+def _bare(words: list) -> list:
+    """The command behind `timeout 60`, `uv run`, `env X=1`, `X=1` and the like."""
+    while len(words) > 1:
+        head = os.path.basename(words[0])
+        if head in _LEADING or head in ("env", "nice", "nohup", "time", "command", "sudo") or re.match(r"\w+=", words[0]) and "learn" not in words[0]:
+            words = words[1:]
+        elif head == "timeout":
+            words = words[2:] if not words[1].startswith("-") else words[1:]
+        elif head in ("uv", "poetry") and words[1] == "run":
+            words = words[2:]
+        elif head.startswith("-") and len(head) < 4:  # an option of the word just dropped
+            words = words[1:]
+        else:
+            break
+    return words or ["true"]
+
+
+def _only_reads_learning(words) -> bool:
+    """`python3 .../atlas_learn.py [--root DIR] status [--json]`, `ask` or the help, and nothing after it."""
+    at = next((i for i, w in enumerate(words) if os.path.basename(w) == "atlas_learn.py"), None)
+    if at is None or not all(re.match(r"\S*python[\d.]*$|\w+=\S*$|env$", w) for w in words[:at]):
+        return False
+    rest = [w for w in words[at + 1:] if not w.startswith("--root=")]
+    if rest[:1] == ["--root"]:
+        rest = rest[2:]
+    return rest[:1] in (["status"], ["ask"], ["--help"], ["-h"]) and not {"keep", "drop", "pause", "resume", "undo", "propose", "suggest", "trust", "reset"} & set(rest)
+
+
+def _learning_command(command: str) -> bool:
+    """True when a shell command opens the learning folder, or runs atlas_learn for anything but reading."""
+    import phase_gate_pre as pre
+
+    if "learn" not in command:
+        return False
+    inside = _LEARN_INSIDE.search(command) and re.search(r"\b(?:cd|pushd)[ \t][^\n;&|]{0,200}\.atlas", command)  # `cd ~/.atlas && cat learn/key`
+    if not inside and not _LEARN_FOLDER.search(command) and "atlas_learn" not in command:
+        return False
+    if inside:
+        return True
+    command = _without_prose(re.sub(r"\\\n", " ", command))
+    for line in pre._segments("\n".join(x for x in command.splitlines() if "learn" in x)):
+        words = _bare(line)
+        head, text = os.path.basename(words[0]), " ".join(words)
+        targets = [words[i + 1] for i, w in enumerate(words[:-1]) if ">" in w and set(w) <= set("<>&|")]
+        if head in _MENTIONS:
+            opened = targets
+        elif head in ("grep", "rg"):  # the first operand is the pattern
+            opened = [w for w in words[1:] if not w.startswith("-")][1:] + targets
+        else:
+            opened = words
+        if any(_LEARN_FOLDER.search(w) for w in opened) or any(("$(" in w or "`" in w) and (_LEARN_FOLDER.search(w) or _LEARN_VERBS.search(w)) for w in words):
+            return True
+        if head in _SOURCE_TOOLS or _CODE_CHECKS.match(text):
+            continue
+        if _LEARN_MODULE.search(text) or _LEARN_SCRIPT.search(text) and not _only_reads_learning(words):
+            return True
+    return False
+
+
+def _learning_write(payload: dict) -> bool:
+    """The agent at the learning loop's evidence, or doing what is the owner's to do: it would grade itself."""
+    ti = payload.get("tool_input")
+    tool = str(payload.get("tool_name") or "").rsplit("__", 1)[-1]
+    if not isinstance(ti, dict):
+        return False
+    if tool in _FILE_WRITERS:
+        items = [ti, *(o for o in ti.get("ops") or [] if isinstance(o, dict))]
+        targets = [str(i[k]) for i in items for k in ("file_path", "path", "notebook_path") if isinstance(i.get(k), str)]
+        if isinstance(ti.get("input"), str):
+            targets += re.findall(r"^\[([^\]\n#]+)(?:#\w+)?\]", ti["input"], re.M)
+        if any(_LEARN_FOLDER.search(t) for t in targets):
+            return True
+        # a script that would do it when it is run; the project's own source and tests may name the module
+        written = "\n".join(str(i[k]) for i in items for k in ("content", "new_string", "new_text", "text") if isinstance(i.get(k), str))
+        return "atlas_learn" in written and not all(_LEARN_SOURCE.search(t) or _PROSE.search(t) for t in targets) and bool(_LEARN_MODULE.search(written))
+    if tool not in _RUNNERS:
+        return False
+    return any(_learning_command(text) if shell else bool(_LEARN_FOLDER.search(text) or "atlas_learn" in text and (_LEARN_MODULE.search(text) or _LEARN_VERBS.search(text)))
+               for shell, text in _commands(ti))
+
+
 def verdict(payload: dict, g=None) -> dict | None:
     """The denial for this tool call, or None to let it through."""
+    if not atlas_env.knob_off("ATLAS_GIT_GUARD") and _learning_write(payload):
+        return _decision("deny", "atlas learning: what Atlas learned is written by its own checks and by the owner, never by the agent it "
+                         "grades. Read it with `atlas_learn.py status`. To change a rule, the owner opens /atlas-learn.", "protected")
     if not atlas_env.knob_off("ATLAS_GIT_GUARD") and _transcript_write(payload):
         return _decision("deny", "atlas git policy: the session transcript is written only by the harness, because "
                          "the user's git approvals are read from it. Read it, do not write it.", "protected")

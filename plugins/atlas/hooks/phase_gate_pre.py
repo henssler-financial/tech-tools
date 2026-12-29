@@ -255,7 +255,11 @@ def _spawn_roles(data):
     import atlas_resolve
 
     cls = flags.get("--class")
-    roles = [t["role"] for t in atlas_resolve.resolve(cls, flags.get("--effort"))["team"]]
+    try:
+        team = atlas_resolve.resolve(cls or "", flags.get("--effort") or "")["team"]
+    except ValueError:
+        return [], None  # atlas_mux refuses the same missing or unknown class or effort: no seat starts
+    roles = [t["role"] for t in team]
     # ruling 11.5: the team's own verifier is held by atlas_mux until the workers exit, so it does not
     # raise the need; a verify-only team (`--class verify`) is the direct verifier spawn of rule D.
     return [r for r in roles if r not in _VERIFIER_ROLES] or roles, cls
@@ -356,6 +360,8 @@ def _product_edit(data, root, sid, doc, status):
             new_task = "The last task is done and this is a new one, so the ledger started again. "
     if status == "ok" and "implement" not in doc.get("path", ()):
         doc = atlas_phase.hook_widen(root, sid)  # only a session nobody classified gets the path back
+    if status == "ok":
+        doc = atlas_phase.open_build(root, sid, doc)
     cur = doc["phase"]
     if "implement" not in doc.get("path", ()):  # a path with no `implement` phase can never edit product code
         return _deny(f"editing product code ({path}) needs an `implement` phase, but a `{doc.get('class')}` session has none "
@@ -364,7 +370,7 @@ def _product_edit(data, root, sid, doc, status):
     import phase_gate
 
     # A failing test has to be written before it can fail, so a test file opens one step earlier than the code.
-    is_test = phase_gate._TEST_FILE.search(os.path.relpath(path, root))
+    is_test = phase_gate._TEST_FILE.search(os.path.relpath(path, root)) and "test" in doc["path"]
     need, what = ("test", "a test") if is_test else ("implement", "product code")
     if atlas_phase.phase_index(doc, cur) >= atlas_phase.phase_index(doc, need):
         return None
