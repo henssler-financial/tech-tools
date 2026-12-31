@@ -36,6 +36,9 @@ GOOD = MISS[1:]
 
 class Base(unittest.TestCase):
     def setUp(self):
+        said = mock.patch.object(learn, "_owner_said", True)  # these tests are the owner, whoever runs them
+        said.start()
+        self.addCleanup(said.stop)
         self.tmp = Path(tempfile.mkdtemp())
         self.root = self.tmp / "proj"
         (self.root / ".atlas" / ".run").mkdir(parents=True)
@@ -261,7 +264,7 @@ class Limits(Base):
 
     def test_off_means_off(self):
         with mock.patch.dict(os.environ, {"ATLAS_LEARN": "off"}):
-            self.assertEqual(learn.start(self.root, "s"), {"text": "", "on": [], "off": [], "moves": []})
+            self.assertEqual(learn.start(self.root, "s"), {"text": "", "habits": "", "on": [], "off": [], "moves": []})
 
     def test_the_engine_writes_only_its_own_files(self):
         before = {p for p in self.root.rglob("*") if p.is_file()}

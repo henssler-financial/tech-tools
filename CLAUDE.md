@@ -54,6 +54,9 @@ architecture changes.
 Run tests, dashboard and scripts from repo paths (`plugins/atlas/scripts/...`,
 `plugins/atlas/hooks/...`), never from the cache.
 
+A plain `pi update` updates Pi only, not this package. When you tell the owner how to get a change on Pi, give the
+full command `pi update git:github.com/w159/tech-tools`, then restart Pi, and say whether the change is pushed yet.
+
 ### 6. Commits never credit Claude
 
 - Commit as `W159 <49504268+w159@users.noreply.github.com>`. Cloud sessions default
@@ -95,7 +98,9 @@ Every denial message names its exact fix: read it and do that, do not route arou
 Full detail: `plugins/atlas/skills/atlas-orchestrate/references/subagent-kit.md` (dispatch
 contract) and `references/laws-and-gates.md` (session and Stop gates).
 
-- **First call** each session: one claude-mem search (advisory on Claude Code).
+- **First call** each session: one claude-mem search (advisory on Claude Code). Then load lean-ctx before the first
+  read-only shell command, which the hook otherwise denies:
+  `ToolSearch("select:mcp__lean-ctx__ctx_shell,mcp__lean-ctx__ctx_read,mcp__lean-ctx__ctx_search")`.
 - **One main loop is the default.** Do the work yourself in this conversation: read, plan, edit, test and update docs here;
   inline edits and shell work have no limit. When a step needs a method, load
   `plugins/atlas/skills/atlas-orchestrate/references/procedures/<role>.md`. After a code change, one `atlas:verifier`

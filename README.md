@@ -10,7 +10,7 @@
 
 </div>
 
-Current versions: atlas 19.4.1, armada 3.0.1, programmer 1.0.6 (from each `plugins/<name>/.claude-plugin/plugin.json`). Release history: [atlas](plugins/atlas/CHANGELOG.md), [armada](plugins/armada/CHANGELOG.md), [programmer](plugins/programmer/CHANGELOG.md).
+Current versions: atlas 19.10.0, armada 3.0.1, programmer 1.0.6 (from each `plugins/<name>/.claude-plugin/plugin.json`). Release history: [atlas](plugins/atlas/CHANGELOG.md), [armada](plugins/armada/CHANGELOG.md), [programmer](plugins/programmer/CHANGELOG.md).
 
 Upgrading from 15.x: the 13 vendor MCP connectors moved to the armada plugin in atlas 16.0.0. Install `armada@tech-tools` to keep them, see [plugins/armada/README.md](plugins/armada/README.md#upgrading-connectors-moved-from-atlas-to-armada).
 
@@ -22,8 +22,8 @@ Upgrading from 15.x: the 13 vendor MCP connectors moved to the armada plugin in 
 |---|---|---|
 | Skills | 27 (2 manual) | `plugins/atlas/skills/` |
 | Role agents (`atlas:*`) | 11 | `plugins/atlas/agents/` |
-| Hooks | 21 programs, 28 bindings, 10 lifecycle events | `plugins/atlas/hooks/hooks.json` |
-| Scripts | 99 non-test Python files | `plugins/atlas/scripts/` |
+| Hooks | 22 programs, 29 bindings, 10 lifecycle events | `plugins/atlas/hooks/hooks.json` |
+| Scripts | 101 non-test Python files | `plugins/atlas/scripts/` |
 | MCP connectors | 11, each off until credentials exist | `plugins/armada/.mcp.json` (shipped by the optional armada plugin) |
 | omp agents | 11, generated | `plugins/atlas/omp/agents/` |
 
@@ -94,30 +94,38 @@ Terms used below: a "colony" is the set of named worker subagents a lead session
 
 ## What it looks like
 
-Atlas shows itself as one card above the prompt, the same on Pi, omp and Claude Code. The pictures are the real programs
-in a terminal with a scripted model; the project, the hooks, the gates and the files are real.
+On Pi the whole interface is Atlas's; omp and Claude Code show one card above the prompt. The pictures are the real
+programs with a scripted model, Pi's in Ghostty; the project, the hooks, the gates and the files are real.
 
-![The Atlas card on Pi while it works: the request, the phases, the plan with the current step lit, tests, checks, context and quality](img/showcase/pi-work.png)
+![Atlas on Pi while it works: the conversation with one colored line for each part of the work, and beside it a panel with the request, the plan, the changes and the usage](img/showcase/pi-work.png)
 
-It says in words what is going on: your request and the clock while it works, the question when it is your turn, the
-error when one stops it, and how many checks are open when Atlas sends the work back.
+In the conversation blue is what Atlas looked at, violet what it changed, and green, amber and red how it went. Once it is
+done, all of that is one line above the answer; a click opens it. `Optimize` under the prompt has the model rewrite what you
+typed before you send it, and takes it back with a second click.
 
-![Finished on Pi: all four steps done, tests passing, the checks accepted](img/showcase/pi-done.png)
+Each fact has one place. The panel says what is going on, the row above the prompt what happens this second, and what
+needs nothing from you is not drawn. The buttons follow the work: the answers when Atlas asks something, a way out when
+an error stops it, `Commit and push` once a check has passed.
 
-`Details` or `/atlas` opens the board with five tabs: overview, plan, agents, checks and activity.
+![Your turn on Pi: the question in the conversation and its two answers as buttons above the prompt](img/showcase/pi-ask.png)
+
+![Finished on Pi: all six steps done and checked, and a button to commit and push](img/showcase/pi-done.png)
+
+A click on the state in the panel, or `/atlas`, opens the board with five tabs: overview, plan, agents, checks and activity.
 
 ![The board on Pi over the prompt](img/showcase/pi-board.png)
 
 On omp and in Claude Code:
 
-![The same card on omp](img/showcase/omp-work.png)
+![The Atlas card on omp](img/showcase/omp-work.png)
 
 ![The same card in Claude Code](img/showcase/claude-work.png)
 
-At rest it keeps the last run, its quality score, the checks and the context in view, and it shrinks to one line on a
-small screen. What each part means, the light theme, plain ASCII and the switches are in
-[plugins/atlas/README.md](plugins/atlas/README.md#card-and-board). A blind comparison with the earlier panels, and what
-it did not show, is in the [audit](docs/audits/2026-12-26_atlas-mods-rewrite.md).
+Narrow windows, light themes, tmux and plain ASCII have their own layouts. What each part means and the switches are in
+[pi/README.md](pi/README.md#the-screen) and [plugins/atlas/README.md](plugins/atlas/README.md#card-and-board). Blind
+comparisons with the earlier screens, and what was not tested: [Pi](docs/audits/2026-12-29_pi-tui-redesign.md)
+([before and after](docs/audits/2026-12-30_pi-clean-flow.md) of the conversation),
+[omp and Claude Code](docs/audits/2026-12-26_atlas-mods-rewrite.md).
 
 **Repeating loops.** `/atlas-loop --until 'bun test' fix the failing tests` works in rounds until the command passes;
 `/atlas-loop every 5m ...` does it on a timer. Atlas runs the check itself after each round, stops when it passes, when
@@ -125,28 +133,36 @@ the rounds are used up or when nothing moves any more, and pauses when you press
 ([how they work](plugins/atlas/README.md#loops)). This is separate from the
 [one main agent](#2-one-main-agent-does-the-work): that is who does the work in a turn, a repeating loop sends the next turn.
 
-![A loop in its second round: the check, the last result and the buttons to pause and stop it](img/showcase/pi-loop.png)
+![A loop in its first round on Pi: the last result of the check and the buttons to pause and end it in the panel](img/showcase/pi-loop.png)
+
+**Learning that changes what Atlas does.** In each project Atlas works out which checks run there and how long they take,
+which files change together, and which commands this machine cannot run, and acts on it: it says when to run which check,
+tells about a file left out of a commit, and on Pi starts the command the way that works. The quick buttons on Pi follow the
+moment and what you use, and a request you keep typing becomes a button. What is about your machine and not about one
+project holds in all of them ([how it works](docs/architecture/learning-loop.md)).
+
+![The learning screen on Pi: what Atlas does differently in this project, with a switch for each](img/showcase/pi-this-project.png)
 
 **Learning from failures.** A command that fails in session after session becomes a one-line rule. Atlas tries it in half of
 the sessions, keeps it only if the failure gets rarer, and keeps checking it. `/atlas-learn` on Pi shows each rule with its
 counts; you can keep, pause, drop or undo it with a click. A rule is only text and cannot change a gate
 ([how it works](docs/architecture/learning-loop.md)).
 
-![A kept rule on Pi: failed in 0 of 5 sessions with it and 8 of 8 without](img/showcase/pi-learn.png)
+![A kept rule on Pi: failed in 0 of 5 sessions with it and 9 of 9 without](img/showcase/pi-learn.png)
 
 **Parallel teams.** Two or more workers run side by side in one tmux window,
 each pane headed by its role, with tool and peer chips.
 
 ![A three-member tmux team tiled in one window, each pane headed by its role](img/showcase/live-team-tiles.png)
 
-**Gates in the transcript.** A step that breaks a rule is refused with the command that fixes it, and the card says so in
+**Gates in the transcript.** A step that breaks a rule is refused with the command that fixes it, and the screen says why in
 one line. Here Pi tried to edit the code before a failing test was on record.
 
-![An edit held back on Pi: the reason in the transcript, and in the card](img/showcase/pi-held.png)
+![An edit held back on Pi, with the reason under it](img/showcase/pi-held.png)
 
 ## What it changes on your machine
 
-- **Hooks.** The plugin registers 28 hook bindings (21 programs; `plugins/atlas/hooks/hooks.json` holds 16 commands, three of them the in-process dispatcher) for ten lifecycle events, including SessionStart, PreToolUse, PostToolUse and Stop. They can deny tool calls (for example a dispatch missing its required blocks) and block a stop. Each has an off switch; see Configuration below. Atlas edits your `~/.claude/settings.json` only when you ask: the statusline `install` command, `scripts/install_hooks.py`, or an `/atlas:atlas-setup` step you approve.
+- **Hooks.** The plugin registers 29 hook bindings (22 programs; `plugins/atlas/hooks/hooks.json` holds 16 commands, three of them the in-process dispatcher) for ten lifecycle events, including SessionStart, PreToolUse, PostToolUse and Stop. They can deny tool calls (for example a dispatch missing its required blocks) and block a stop. Each has an off switch; see Configuration below. Atlas edits your `~/.claude/settings.json` only when you ask: the statusline `install` command, `scripts/install_hooks.py`, or an `/atlas:atlas-setup` step you approve.
 - **Project files.** `/atlas:atlas-setup` creates `docs/` and `.atlas/` in the project it onboards (evidence, the todo board at `.atlas/.run/`, findings). Parallel implementers share the one tree under file leases, or get one git worktree each when 2 or more could write the same files (`ATLAS_ISOLATION=auto|shared|worktree`, default `auto`); the `atlas-worktree` skill still puts a worktree you ask for under `.atlas/wt/`.
 - **State in `~/.atlas/`.** `atlas.db` (SQLite telemetry), `memory/` (lessons saved at Stop and reloaded at boot), `dashboard-prefs.json`, and self-fix worktrees.
 - **Transcript storage.** At Stop, `ingest_session.py` copies the session transcript into `~/.atlas/atlas.db`. Text passes through one shared redactor first: credential-shaped strings and a few personal-identifier patterns (SSN, routing and account numbers, card numbers, dates of birth) are replaced with `[REDACTED]` placeholders. The redactor is pattern matching and best effort; it misses unlabeled values, names and addresses. `ATLAS_INGEST=off` turns ingest off.
@@ -390,6 +406,18 @@ Worker pane transport: tmux when installed, else background `claude --bg` proces
 | Audits | [docs/audits/](docs/audits/) |
 
 ## Releases
+
+Atlas 19.10.0 lets you set up the statusline on Pi: `/atlas-settings` has a live preview, eight layouts, your own buttons, 68 themes for Bratty and Pi together, and Bratty's terminal settings. No cost is shown while the model in use belongs to a plan, and an unknown price says so ([how it works](pi/README.md)).
+
+Atlas 19.9.0 gives everything that happens on Pi a badge of its own: each phase, kind of step, gate, check, agent and reply has a glyph, a name and a color, all in one column, and results are folded into one line of each kind. Click a line to open it.
+
+Atlas 19.8.0 clears up the conversation on Pi: a finished request is one line of colored pills above its answer, and `Optimize` is always the first button under the prompt, with its own undo ([before and after](docs/audits/2026-12-30_pi-clean-flow.md)). Home shows which version runs. 19.7.0 brought the pills, the first `Optimize` and background jobs in the panel.
+
+Atlas 19.6.0 takes your message as the outcome you want: it lists what has to exist, uses the result the way you would, has a second agent attack it, and tells you what is true now without talking about itself. Reviewed blind with one real model on four jobs, a draft scored 8.3 of 10 against 7.1 for the Atlas before it when the jobs were new, and the released wording 7.8 against 6.7 for 19.4.4 on the same four jobs. It takes about seven times as long as working without Atlas ([audit](docs/audits/2026-12-29_duet-habits/README.md)).
+
+Atlas 19.5.0 runs a tmux team in your own checkout: no copies, no worker branches, nothing to merge afterwards. A member that wants a file a peer is editing waits for it, and the verifier checks everyone's work together ([audit](docs/audits/2026-12-29_shared-checkout-teams.md)).
+
+Atlas 19.4.4 acts on what it learned: each project gets its own checks, commit hints and quick buttons, and what is about your machine and not one project reaches all of them ([audit](docs/audits/2026-12-29_pi-learning-per-project.md)). On Pi it has a new interface: one side panel and buttons that follow the work, in place of 19 widgets ([audit](docs/audits/2026-12-29_pi-tui-redesign.md)).
 
 Atlas 19.3.0 learns from failures that come back: it writes a one-line rule, tries it in half of the sessions, and keeps it only if it works. On Pi, `/atlas-learn` shows and steers it ([audit](docs/audits/2026-12-29_pi-learning-loop.md)).
 

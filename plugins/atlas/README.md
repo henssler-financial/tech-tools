@@ -13,7 +13,7 @@ session, so your context window holds their reports instead of raw output.
 | ---------- | -------------------------------------------------------------------------------------------------------------------- |
 | Version    | see `.claude-plugin/plugin.json` (single source)                                                                    |
 | License    | Apache-2.0                                                                                                           |
-| Ships      | 27 skills, 11 agents, 21 hook programs / 30 bindings, 11 JSON contracts                                              |
+| Ships      | 27 skills, 11 agents, 22 hook programs / 31 bindings, 11 JSON contracts                                              |
 | Harnesses  | Claude Code (native), Codex (skills, hooks, and workers), omp (extension package)                                    |
 | Runtime    | Python 3 standard library for hooks and scripts; TypeScript for the mod and the omp extension; tmux for worker teams |
 | Connectors | None. The 11 vendor MCP connectors moved to the `armada` plugin in 16.0.0                                            |
@@ -106,15 +106,18 @@ it Atlas falls back to `claude --bg` workers.
 5. Optional: preview a parallel team for a task with independent slices, without starting it:
 
    ```bash
+   printf 'demo\n## member: implementer-1\nadd a\n## member: implementer-2\nadd b\n' > /tmp/demo.md
    python3 "$ATLAS/scripts/atlas_mux.py" spawn-team \
-     --class build --effort medium --paths src/a.py --task "demo" --dry-run
+     --class build --effort medium --paths src/a.py --task-file /tmp/demo.md --dry-run
    ```
 
+   Two editors need a `## member:` slice each; one `--task` text for both is refused.
+
    Output: `dry-run team <id> build/medium: 3 members, max_parallel 3, isolation
-   worktree (auto: paths of implementer-<x> and implementer-<y> overlap), scope
-   src/a.py`, then two `implementer` lines and one `verifier` line. `spawn-team` launches only the working members; it records the verifier under `held_members` and returns, and `atlas_mux.py wait --team` launches it after the workers exit, with each worker's branch and worktree in its brief. Under the default
-   `auto` the two implementers share a path, so each gets its own worktree; set
-   `ATLAS_ISOLATION=shared` for one tree. Add `--json` to
+   shared (auto: 2 editors share one checkout, file leases keep them apart), scope
+   src/a.py`, then two `implementer` lines and one `verifier` line. `spawn-team` launches only the working members; it records the verifier under `held_members` and returns, and `atlas_mux.py wait --team` launches it after the workers exit, in the checkout that holds everyone's work. Under the default
+   `auto` both implementers work in your checkout and file leases keep them off each other's
+   edits; `ATLAS_ISOLATION=worktree` gives each a copy of its own. Add `--json` to
    see each member's `tools_profile` (`edit` for implementers, `exec` for the
    verifier).
 
@@ -182,7 +185,7 @@ to a subagent team.
 | Work | Where it runs |
 |---|---|
 | explorer, planner, implementer, test-engineer, runner, db-prober, docs-auditor, docs-curator, completeness-critic | the main loop |
-| `atlas:verifier` | one call after a code change: work is judged by an agent that did not write it |
+| `atlas:verifier` | one call after a code change: an agent that did not write it attacks the result against your own words; three calls at most |
 | `atlas:ui-runtime-tester` | a call when there is a page to drive |
 
 Any other subagent needs a reason, as a line in its brief. The dispatch hook sends a brief without one back once, with the
@@ -264,10 +267,25 @@ Atlas turns failures that keep coming back into rules, and keeps only the rules 
 - A random half of the sessions gets the rule and half does not. It is kept when the failure is clearly rarer with it,
   dropped when not, and a kept rule sits out one session in ten so that it stays checked.
 - A dropped rule is written again another way, and the ways that were kept before are drawn more often.
-- A rule is text and nothing else: it cannot change a gate, the contract, an approval or the loop's own thresholds. The
-  record is signed and kept in `~/.atlas/learn/`, and the agent cannot write to it or press your buttons.
+- Nothing learned can change a gate, the contract, an approval, the git rules, the scoring or the loop's own thresholds.
+  The record is signed and kept in `~/.atlas/learn/`. Orders are taken from your click or your own terminal, not from the
+  agent.
 
-In the real Pi with a scripted model that repeats one mistake, the mistake was made in 30 of 30 sessions before and in 45 of 150
+What Atlas does differently from one project to the next, since 19.4.4 (`scripts/atlas_habits.py`, `scripts/atlas_moves.py`):
+
+| Habit | What it does |
+|---|---|
+| `checks` | Starts the session with the checks that ran green here: quick ones after each edit, slow ones once and in the background. The phase gate names the project's test command. |
+| `along` | At a commit, names a file that nearly always changes with these and did not |
+| `correct` | On Pi: a test, lint or language program this machine does not have is started the way that works |
+| `buttons` | On Pi: the quick buttons follow the moment and your use, and a request you keep typing becomes one |
+
+A failure of the machine itself, or one that two projects had, gets one rule for all projects. Everything else stays in
+its project, and other projects see at most a hash of it. Switch one off: `atlas_learn.py --root . off <habit>`.
+
+In the real Pi with a scripted model that ignores all advice, a project opened for the first time made a mistake that another
+project had made before in 0 of 10 sessions, and in 10 of 10 without this
+([evidence](../../docs/audits/2026-12-29_pi-learning-per-project.md)). With a scripted model that repeats one mistake, the mistake was made in 30 of 30 sessions before and in 45 of 150
 with the loop ([evidence and limits](../../docs/audits/2026-12-29_pi-learning-loop.md)). No rule has been kept with a real
 model yet.
 
@@ -709,31 +727,28 @@ next command). Add `--json` for the full JSON object.
   EVIDENCE and NEXT report from `contracts/worker-protocol.json`. Full stdout and
   stderr go to `<project>/.atlas/.run/logs/<worker>.log`. The lead reads the
   report; the log stays on disk.
-- Isolation is chosen per team by `ATLAS_ISOLATION=auto|shared|worktree`
-  (default `auto`). Auto gives each edit-capable member (`implementer`,
-  `test-engineer`, `docs-curator`) its own git worktree and branch when the team
-  has 2 or more of them in a git repo and their declared paths overlap (path
-  prefix counts) or any has none; a `PATHS: a, b` line in a `## member:` task
-  slice declares one member's paths, else `--paths` applies to all. Disjoint
-  paths or a single editor stay in the one shared tree. A scope-matrix cell of
-  `worktree` always wins; `shared` or `worktree` in the env overrides auto;
-  a `--sequential` team always shares one tree, since members run one at a time.
-  The choice and its reason print on the spawn-team line. Read-only roles stay
-  in the main root. `atlas_mux.py reap` is the merge-back path: it merges each
-  worker branch into the lead's current branch one at a time (member-name
-  order), skips the merge for a branch whose content is already on the base
-  (it says "already on base"), and removes a merged worker's worktree and branch. A conflicting merge
-  is aborted, the lead branch is left as it was, and the worker branch and
-  worktree are kept; reap reports the conflicting files. Reap never forces,
-  pushes or deletes an unmerged branch, and skips a branch whose worktree is
-  dirty or whose files the lead has uncommitted edits to. Evidence:
-  `python3 tools/atlas-lab/scripts/atlas_isolation_bench.py` (repo only, not shipped), a simulation (not `spawn-team` with real
-  workers) of 20 overlap cases, 40 edits, with Claude Code Edit semantics for the shared
-  tree. Per edit: naive overwrite (upper bound) 26 merged, 14 lost; shared 26 merged,
-  14 refused for retry, 0 lost; worktree 34 merged, 6 conflicted (kept branch,
-  unmerged), 0 lost; auto chose shared for the 6 disjoint cases and worktree for the 14
-  same-file cases. Worktrees avoid 14 retries and leave 6 same-line conflicts on kept
-  branches for the lead to resolve.
+- A team works in your checkout: no copies, no worker branches, nothing to merge
+  (`ATLAS_ISOLATION=auto`, the default). When two or more members edit
+  (`implementer`, `test-engineer`, `docs-curator`), a lease table keeps them off
+  each other's edits (`scripts/atlas_lease.py`, enforced by the hook
+  `team_lease_guard.py`): the first member to edit a file holds it, and a peer
+  gets it once the holder has finished or has left the file alone for 10 seconds.
+  A `PATHS: a, b` line in a `## member:` slice gives that member its files from
+  the start. A refused edit names the holder and the command that waits:
+  `atlas_mux.py lease --team T --path P --wait 90`; without `--path` it lists the
+  leases. Git commands that would throw away a peer's or your own unsaved work
+  are refused in a seat. A write whose path is built at run time (a loop, a
+  script) is not seen; the verifier runs in the same checkout and catches what
+  that breaks. `ATLAS_ISOLATION=worktree`, or a scope-matrix cell of `worktree`,
+  gives each editor its own git worktree and branch instead; `atlas_mux.py reap`
+  merges those back one at a time, keeps a branch that conflicts and reports the
+  files, and never forces or pushes. On two jobs run twice with a real model, two
+  members adding to one file finished 5 of 5 checks both times; with worktrees it
+  was 2 of 5 and a branch left to merge by hand
+  ([audit](../../docs/audits/2026-12-29_shared-checkout-teams.md)).
+- tmux is looked up on `PATH`, then in `ATLAS_TMUX_BIN`, then in the usual install
+  folders (Homebrew, MacPorts, Nix, `~/.local/bin`), so an app opened from the
+  Dock still runs teams in tmux.
 - Claude workers get `--allowedTools` scoped by their `tools_profile` (`read`,
   `edit`, `exec`), so an exec worker can run test runners and read-only git
   without a permission prompt.
@@ -1111,7 +1126,7 @@ MultiEdit, NotebookEdit and ctx_patch removed (Bash and ctx_shell stay available
 | implementer           | sonnet / medium | One bounded change as a minimal diff, then the project gate       | Yes         |
 | runner                | haiku / low     | Runs at most 7 exact numbered steps on at most 5 files            | Yes         |
 | test-engineer         | sonnet / medium | Writes tests, proves each fails on a seeded fault, runs the suite | Tests only  |
-| verifier              | sonnet / medium | Confirms or refutes a claimed fix in a fresh context              | No          |
+| verifier              | sonnet / medium | Attacks a finished change, or refutes a claimed fix, in a fresh context | No          |
 | completeness-critic   | sonnet / medium | Gap list before "done"                                            | No          |
 | ui-runtime-tester     | sonnet / low    | Runs the app in a real browser and checks observed states         | No          |
 | docs-curator          | sonnet / low    | Maintains `docs/`, `.atlas/` and root entry files                 | Docs only   |
@@ -1124,7 +1139,7 @@ fork, so their judgment starts clean.
 
 ## Hooks
 
-21 hook programs / 30 bindings. `hooks/hooks.json` holds 16 commands on 10 events
+22 hook programs / 31 bindings. `hooks/hooks.json` holds 16 commands on 10 events
 (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop, SubagentStart,
 SubagentStop, SessionEnd, PreCompact); three of them are `event_dispatch.py`, which
 runs the other hooks in-process, and the count of bindings is the 13 other commands
@@ -1150,6 +1165,7 @@ fail-open when the CLI is absent).
 | `bash_advisor.py`               | PreToolUse (Bash)                                                  | Warns on catastrophic commands; never denies                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `git_guard.py`                  | PreToolUse (Bash, Write, Agent, Task, mcp__*)                      | Keeps commits and pushes off protected branches (the default branch, `production`, `release/*`, GitHub-protected) while other branches are in use, caps local branches and linked worktrees, records whose each new branch is so close-out keeps the ones the user asked for (`atlas_git.py branch <name> --for user`), and turns every pull-request creation into a permission prompt. Policy: `.atlas/git-policy.json`, `scripts/atlas_git.py policy` (`ATLAS_GIT_GUARD=off`)                                                                                         |
 | `edit_read_nudge.py`            | PreToolUse, PostToolUse                                            | Nudges when an edit targets a file read only through `ctx_read`                                                                                                                                                                                                                                                                                                                                                                              |
+| `team_lease_guard.py`           | PreToolUse (Edit, Write, MultiEdit, NotebookEdit, Bash, ctx tools) | In a seat of a tmux team that shares your checkout: denies a write to a file a peer is editing (edit tools and plain shell writes) and names the peer and the command that waits for the file; sends a whole-file write back to read once after the file changed hands; denies `git stash`, `reset --hard`, `clean -f`, `checkout`, `switch` and `restore` that would throw away a peer's unsaved work. Does nothing in the main session, crew workers and worktree teams |
 | `standards_nudge.py`            | PreToolUse (Edit, Write, MultiEdit, NotebookEdit, ctx_patch)       | When the edited file matches a `docs/standards/*.md` `applies_to` glob, injects that standard's Rule section once per session per agent; never denies, no-op without `docs/standards/` |
 | `dispatch_tripwire.py`          | PreToolUse, PostToolUse, PostToolUseFailure, SubagentStart                         | Routes native Grep and Glob to lean-ctx where it is configured; counts inline work and denies past the threshold in orchestration runs (shell calls that only run `atlas_todo.py`, `atlas_finding.py` or `atlas_resolve.py` do not count); names an unnamed `atlas:*` dispatch (denies it instead with `ATLAS_AUTONAME=off`); denies model-overriding `atlas:*` dispatches, dispatches missing the GOAL / DELIVERABLE / SUCCESS CRITERIA / OUT OF SCOPE / STOP CONDITIONS spec or bundling more than one GOAL, and any nested subagent dispatch; routes every in-process working-role dispatch, the first one included, to a tmux team when tmux is on PATH (`dispatch_denied:team`: a `ROUTE` text with a ready `atlas_mux.py spawn-team ... --task-file` command; closing roles exempt); does not deny a simple task (one working seat or effort `low`) done inline (`ATLAS_INLINE_SIMPLE`) |
 | `fallow_gate.py`                | PreToolUse (Bash)                                                  | Runs `fallow audit` on `git commit` and `git push` and denies on `verdict: fail` or a CLI below the minimum version (`ATLAS_FALLOW=off`)                                                                                                                                                                                                                                                                                                     |
@@ -1203,10 +1219,15 @@ python3 "$ATLAS/scripts/atlas_statusline.py" uninstall
 
 ### Card and board
 
-One card stands above the prompt in Claude Code, omp and Pi, drawn by one shared core (`mod/ui/`), so all three show the
-same figures in the same words. `mod/host/` connects it to Claude Code, `omp/panel.ts` to omp and `pi/panel.ts` to Pi.
+One card stands above the prompt in Claude Code and omp. Pi puts the same facts in a panel beside the conversation. One
+shared core (`mod/ui/`) works them out, so all three show the same figures. `mod/host/` connects it to Claude Code,
+`omp/panel.ts` to omp and `pi/board.ts` to Pi.
 
-![The card on Pi while Atlas works: the request, the phases, the plan, tests, checks, context and quality](../../img/showcase/pi-work.png)
+![Atlas on Pi in Ghostty while it works: the conversation, the side panel with the plan, and the prompt](../../img/showcase/pi-work.png)
+
+**On Pi** the whole interface is Atlas's: the side panel, one line of colored pills for a finished request with its
+answer below, `Optimize` for what you are about to send, buttons that follow what is going on, and screens for commands,
+home, proof and agents. All of it: [pi/README.md](../../pi/README.md#the-screen).
 
 **What the card says.** Its first line is what you asked for and how it stands; under it come the phases, the plan with
 the current step lit, and a few figures. It takes a third of the screen at most and gets shorter with it, down to one line.
@@ -1238,9 +1259,9 @@ that is still open keeps a finished turn from reading as done.
 
 | | Claude Code | omp | Pi |
 |---|---|---|---|
-| Open the board | `Details`, `/atlas` | `Details`, `/atlas` | `Details`, `/atlas` |
-| Fold the card | `Less`, or the `ATLAS` mark | the same | the same |
-| Hide and show | `/atlas hide`, `/atlas show` | the same: folds it | the same: folds it |
+| Open the board | `Details`, `/atlas` | `Details`, `/atlas` | the state in the panel, `/atlas` |
+| Fold the card | `Less`, or the `ATLAS` mark | the same | `Hide panel` in the bar at the bottom |
+| Hide and show | `/atlas hide`, `/atlas show` | the same: folds it | the same: leaves one row above the prompt |
 | Pointer | always | with omp's `tui.mouse` on (off as omp ships it) | in Pi's full-screen mode |
 | Where the board stands | beside the transcript, above the prompt when narrow | full screen | over the prompt |
 
@@ -1264,7 +1285,7 @@ is tested, also in the real programs: [mod/TESTING.md](mod/TESTING.md).
 [one main loop](#one-main-loop): that is who does the work in a turn, this repeats turns. The same engine
 (`scripts/atlas_rounds.py`) and the same state serve Claude Code, omp and Pi.
 
-![A loop on Pi in its second round, with the check it works toward and the buttons to pause and stop it](../../img/showcase/pi-loop.png)
+![A loop on Pi in its first round, with the last result of its check and the buttons to pause and end it](../../img/showcase/pi-loop.png)
 
 ```text
 /atlas-loop --until 'bun test' fix the failing tests
@@ -1306,9 +1327,10 @@ State: `.atlas/.run/loops/<session>.json`; ended loops: `.atlas/.run/loops.jsonl
 | `ATLAS_ASCII` | off | `1` draws plain ASCII; it is also used where the locale is not UTF-8 |
 | `NO_COLOR` | unset | Any value: no colour and no motion |
 | `ATLAS_REDUCED_MOTION` | off | `1`: no spinner and no moving light |
+| `ATLAS_GLYPHS` | auto | Pi: `on` or `off` for round buttons and icons, which need a Nerd Font; unset, on in Ghostty, kitty and WezTerm |
 | `ATLAS_LOOP_CHECK_S` | 570 | Seconds the check of a loop may run |
 | `ATLAS_PROJECT_ROOT` | unset | The project whose `.atlas` is read; it wins over the search |
-| `ATLAS_STATUSLINE` | on | `off` leaves out the usage status line on omp and Atlas's entry in Pi's footer |
+| `ATLAS_STATUSLINE` | on | `off` leaves out the usage status line on omp, and on Pi Atlas's status entry and the statusline under the bar |
 | `ATLAS_ADVISOR_GATE` | on | omp only: `off` disables the advisor gate (`omp/advisor.ts`) |
 
 The omp advisor gate (`omp/advisor.ts`) turns every advisor note, of any severity,
@@ -1474,7 +1496,7 @@ switches:
 | `ATLAS_DASHBOARD`                                              | off                      | `on` starts the Command Center at session start               |
 | `ATLAS_MOD`                                                    | on                       | Claude Code in-terminal mod                                   |
 | `ATLAS_CHANNELS`                                               | on                       | Colony channels: dispatch steering and the omp channel widget |
-| `ATLAS_STATUSLINE`                                             | on                       | omp statusline only                                           |
+| `ATLAS_STATUSLINE`                                             | on                       | usage statusline on omp and Pi                                |
 | `ATLAS_INGEST`, `ATLAS_TODO`, `ATLAS_DOCS_REPAIR`              | on                       | Telemetry ingest, board mirror, docs repair                   |
 | `ATLAS_ANALYTICS`                                              | on                       | Anonymous usage counters (`off` or `DO_NOT_TRACK=1` stops them, in team workers too) |
 | `ATLAS_FALLOW`, `ATLAS_CONNECTOR_WATCH`                        | on                       | Commit gate, connector credential advice                      |

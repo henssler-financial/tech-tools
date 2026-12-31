@@ -3,14 +3,15 @@
 // docs/extensions.md (https://unpkg.com/@earendil-works/pi-coding-agent@1.11.0/).
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
-import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { recordFault } from "../plugins/atlas/omp/fault-log.ts";
 import { LOOP } from "../plugins/atlas/omp/loop.ts";
 import { unfinishedRuns } from "./agents.ts";
 import { leadEnded, leadStarted } from "./child.ts";
 import { claudeCall, claudeError, claudePrompt, filledIn, filledReceipts, gatedCall, NAMES, pinWorkflow, PLUGINS, readJson, readPath, skillReceipts, skillsRead } from "./claude-shape.ts";
-import { pruneTranscripts, Transcript, TYPED, type Typed } from "./transcript.ts";
+import { pruneTranscripts, RAN, Transcript, TYPED, type Typed } from "./transcript.ts";
+import { jobsOf } from "./jobs.ts";
+import { noticeOf } from "./notices.ts";
 
 interface Hook {
 	root: string;
@@ -47,27 +48,11 @@ interface Output {
 	updated?: Record<string, unknown>;
 }
 
-/** Claude's Stop payload names the jobs still running. On Pi they are the bg_run tasks, which
- * pi-background-tasks records as one JSON file each, in a folder per session and Pi process. */
-function backgroundTasks(ctx: ExtensionContext) {
-	const dir = join(ctx.cwd, ".pi", "tasks", `${ctx.sessionManager.getSessionId().replace(/[^a-zA-Z0-9_.-]+/g, "-")}-${process.pid}`);
-	let files: string[];
-	try {
-		files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
-	} catch {
-		return []; // no job was started
-	}
-	return files.flatMap((file) => {
-		try {
-			const task = readJson(join(dir, file));
-			if (task.status !== "running") return [];
-			if (task.pid) process.kill(task.pid, 0); // throws when the process is gone
-			return [{ id: task.id, type: task.isAgent ? "subagent" : "shell", status: "running", description: task.name }];
-		} catch {
-			return [];
-		}
-	});
-}
+/** Claude's Stop payload names the jobs still running. */
+const backgroundTasks = (ctx: ExtensionContext) =>
+	jobsOf(ctx.cwd, ctx.sessionManager.getSessionId())
+		.filter((job) => job.state === "running")
+		.map((job) => ({ id: job.id, type: job.isAgent ? "subagent" : "shell", status: "running", description: job.name }));
 
 /** The hooks print the team command as Claude runs it; a Pi lead's workers must be Pi. */
 const forPi = (text?: string) => text?.replace(/(atlas_mux\.py["']? spawn-team)(?! --harness)/g, "$1 --harness pi");
@@ -107,6 +92,9 @@ function run({ root, command, timeout = 60 }: Hook, payload: Record<string, unkn
 			if (code === 2 && stderr.trim() && !stderr.includes("can't open file")) return done({ deny: stderr.trim(), block: stderr.trim() });
 			if (code !== 0) return broken("HookExit", `exit ${code}: ${stderr.trim().slice(-400)}`);
 			if (!stdout.trim()) return done({});
+			// Claude takes plain text of these two events as context. The doctor's warning is for the owner too.
+			if (/^(SessionStart|UserPromptSubmit)$/.test(String(payload.hook_event_name)) && !stdout.trimStart().startsWith("{"))
+				return done({ context: stdout.trim(), message: /^ATLAS-DOCTOR WARNING.*$/m.exec(stdout)?.[0] });
 			try {
 				const out = JSON.parse(stdout);
 				const specific = out.hookSpecificOutput ?? {};
@@ -153,6 +141,15 @@ export function registerHooks(pi: ExtensionAPI, plugins = PLUGINS, child = false
 	let boot: string[] = [];
 	let sentBack = 0; // Stop hooks that sent this prompt's reply back; above 0 is Claude's stop_hook_active
 	const transcript = new Transcript(plugins);
+	/** False when no tool of this session can reach claude-mem, so no gate asks for a search that cannot be made. Its MCP
+	 * tools are called by name, from a codemode script or once tool_search has found them; without Pi's MCP support neither is there. */
+	const canRecall = () => {
+		try {
+			return pi.getActiveTools().some((name) => /^(?:codemode|tool_search|mcp)$|claude[-_]mem/.test(name));
+		} catch {
+			return true; // not known: the gate decides by itself
+		}
+	};
 
 	const hookEntry = (customType: string, content: string, display: boolean) => ({ type: "custom_message" as const, customType, content, display });
 	/** Context from a message sent mid-run that no tool result has carried yet; emptied by whoever takes it. */
@@ -185,7 +182,10 @@ export function registerHooks(pi: ExtensionAPI, plugins = PLUGINS, child = false
 			block: forPi(o.block),
 			context: forPi(o.context),
 		}));
-		if (ctx.hasUI) for (const o of outputs) if (o.message) ctx.ui.notify(o.message, "info");
+		if (ctx.hasUI) for (const o of outputs) {
+			const said = o.message && noticeOf(o.message);
+			if (said) ctx.ui.notify(said, "info");
+		}
 		return outputs;
 	}
 	const contexts = (outputs: Output[]) => outputs.flatMap((o) => o.context ?? []);
@@ -232,7 +232,7 @@ export function registerHooks(pi: ExtensionAPI, plugins = PLUGINS, child = false
 		if (unchecked) return { block: true, reason: unchecked };
 		const call = gatedCall(event.toolName, input, ctx.cwd, plugins);
 		const parent = event.parentToolCallId;
-		const outputs = await fire("PreToolUse", ctx, { ...call, ...scriptOf(event), tool_use_id: event.toolCallId }, call.tool_name);
+		const outputs = await fire("PreToolUse", ctx, { ...call, ...scriptOf(event), tool_use_id: event.toolCallId, ...(canRecall() ? {} : { recall_route: false }) }, call.tool_name);
 		const context = contexts(outputs);
 		// Pi fires no tool_result for a blocked call: the other hooks' context goes with the refusal, or, for a call a
 		// script made, up to the script's own result (the script may swallow the reason).
@@ -246,7 +246,18 @@ export function registerHooks(pi: ExtensionAPI, plugins = PLUGINS, child = false
 		const ask = outputs.find((o) => o.ask)?.ask;
 		if (ask && !(ctx.hasUI && (await ctx.ui.confirm("Atlas needs your yes", ask)))) return refuse(ask);
 		// The dispatch hook rewrites the brief (name, report line, channel). Pi takes that by mutating input.
-		const brief = outputs.find((o) => o.updated)?.updated?.prompt;
+		const updated = outputs.find((o) => o.updated)?.updated;
+		const brief = updated?.prompt;
+		// A command this machine cannot run, started the way that works here (scripts/atlas_habits.py).
+		if (event.toolName === "bash" && typeof updated?.command === "string") {
+			input.command = updated.command;
+			try {
+				transcript.correct(event.toolCallId, updated.command);
+				pi.appendEntry(RAN, { id: event.toolCallId, command: updated.command });
+			} catch {
+				// the record then shows what was typed
+			}
+		}
 		// A resumed run keeps the brief it was started with, and atlas_agent refuses a resume that carries one.
 		if (event.toolName === "atlas_agent" && typeof brief === "string" && !input.resume) input.task = brief;
 		if (context.length) pending.set(event.toolCallId, context);
@@ -316,7 +327,11 @@ export function registerHooks(pi: ExtensionAPI, plugins = PLUGINS, child = false
 
 	pi.on("tool_result", async (event, ctx) => {
 		const response = await fullResponse(event);
-		const context = takeContext(event, await postOutputs(event, ctx, response));
+		const outputs = await postOutputs(event, ctx, response);
+		// Picking "start on the plan" in the question dialog is the go-ahead the phase gate waits for.
+		if (event.toolName === "atlas_ask" && !event.isError && !worker && (event.details as any)?.allows?.some((a: any) => a.action === "plan"))
+			outputs.push(...(await fire("UserPromptSubmit", ctx, { prompt: "approve" })));
+		const context = takeContext(event, outputs);
 		riseToParent(event.parentToolCallId, context);
 		const content = resultContent(event, response, ctx.cwd, context);
 		if (content !== event.content) return { content };

@@ -14,17 +14,21 @@ const PI_TODO_SECTION = `## The todo list is the progress display
 
 Keep the plan with the \`todo_write\` tool: the whole list on every call, one item per slice, made before the first
 edit or dispatch in any work over three tool calls (a later edit without a list is refused). Start every item with its
-phase. The owner sees the list above the prompt, grouped by phase; an item is struck through only when it is completed
+phase. The owner sees the list beside the conversation; an item is ticked off only when it is completed
 with \`evidence\` (the command and its result, or file:line) and no edit is waiting for a passing check. Shipping code needs \`[implement] \` and \`[verify] \` item prefixes. The list carries done and left, so do not
 re-list open items in prose. An item flips to \`completed\` only when verified, not when an agent returns, and a \`done\`
 header needs every item completed. Each call is mirrored to the board the gates read, so do not also run
 \`atlas_todo.py set\`.
 `;
 
+const ASK_WORDS = /ask atop the reply under `DECISION NEEDED:` \(numbered options, a default\) and end the turn\./;
+const PI_ASK_WORDS = "ask with the `atlas_ask` tool: every open decision in one call, the option you would take marked `recommended`, and what an option permits in its `allows`. The answer comes back in the same turn and counts as the approval, so never ask for it a second time. Only without that tool, ask atop the reply under `DECISION NEEDED:` (numbered options, a default) and end the turn.";
+
 export function piStyle(source: string): string {
 	return source
 		.replace(/^---\n[\s\S]*?\n---\n/, "")
 		.replace(TODO_SECTION, PI_TODO_SECTION)
+		.replace(ASK_WORDS, PI_ASK_WORDS)
 		.replaceAll("${CLAUDE_PLUGIN_ROOT}", ATLAS)
 		.replaceAll("`TodoWrite`", "`todo_write`")
 		.replaceAll("atlas_mux.py spawn-team --", "atlas_mux.py spawn-team --harness pi --")

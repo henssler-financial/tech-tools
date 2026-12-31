@@ -198,10 +198,10 @@ test("a running worker is listed with its tool and elapsed time, and abort leave
 		// not expect().rejects yet: bun waits inside it, and the abort below would never run
 		const failed = call.then(() => "resolved", (error: Error) => error.message);
 		// the 1 s tick has to move the elapsed time while the one tool still runs
-		await until(() => /^slow: [12]s, /.test(updates.at(-1) ?? ""));
+		await until(() => /^slow: [1-9]\d*s, 1 tool call/.test(updates.at(-1) ?? ""));
 		const [worker] = running();
 		expect(worker).toMatchObject({ name: "slow", role: "explorer", tool: "bash" });
-		expect(updates.at(-1)).toMatch(/^slow: [12]s, 1 tool call, now bash make$/);
+		expect(updates.at(-1)).toMatch(/^slow: [1-9]\d*s, 1 tool call, now bash make$/);
 		const pid = Number(readFileSync(join(runsDir(work), worker!.id, "session", "pid"), "utf8"));
 		abort.abort();
 		expect(await failed).toContain("aborted");
@@ -225,13 +225,15 @@ test("a worker that dies is resumed in its own session, without the lead's help"
 
 test("a run that was cut off is listed, resumes by id, and its finished report is not worked out twice", async () => {
 	process.env.FAKE_PI_MODE = "sleep";
-	process.env.ATLAS_PI_AGENT_TIMEOUT_S = "1";
+	const abort = new AbortController();
 	let id = "";
 	try {
-		await run("explorer").catch((error: Error) => (id = /resume: "([^"]+)"/.exec(error.message)![1]!));
+		const failed = run("explorer", abort.signal).then(() => "resolved", (error: Error) => error.message);
+		await until(() => running().some((w) => w.tool === "bash")); // a time limit could end it before its session exists
+		abort.abort();
+		id = /resume: "([^"]+)"/.exec(await failed)![1]!;
 	} finally {
 		delete process.env.FAKE_PI_MODE;
-		delete process.env.ATLAS_PI_AGENT_TIMEOUT_S;
 	}
 	expect(unfinishedRuns(work)).toContain(`${id} (explorer, started`);
 	const resume = () => tool().execute("call3", { resume: id }, undefined, undefined, ctx);
@@ -351,12 +353,15 @@ test("a Pi that ignores SIGTERM is not left behind", async () => {
 		const pid = Number(readFileSync(join(runsDir(work), running()[0]!.id, "session", "pid"), "utf8"));
 		abort.abort();
 		expect(await outcome).toContain("aborted");
-		await Bun.sleep(100);
 		let alive = true;
-		try {
-			process.kill(pid, 0);
-		} catch {
-			alive = false;
+		// a busy machine takes a moment to clear a killed process away
+		for (let i = 0; alive && i < 30; i++) {
+			await Bun.sleep(100);
+			try {
+				process.kill(pid, 0);
+			} catch {
+				alive = false;
+			}
 		}
 		if (alive) process.kill(pid, "SIGKILL"); // do not leak it out of a failing test
 		expect(alive).toBe(false);

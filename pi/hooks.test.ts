@@ -48,9 +48,9 @@ const put = (path: string, text: string) => {
 	mkdirSync(dirname(join(plugins, path)), { recursive: true });
 	writeFileSync(join(plugins, path), text);
 };
-const load = () => {
+const load = (more: object = {}) => {
 	handlers = {};
-	registerHooks({ on: (e: string, h: any) => (handlers[e] = h), sendMessage: (message: any, options: any) => sent.push([message, options]), appendEntry: (customType: string, data: any) => branch?.push({ type: "custom", customType, data, id: `c${branch.length}` }) } as any, plugins);
+	registerHooks({ ...more, on: (e: string, h: any) => (handlers[e] = h), sendMessage: (message: any, options: any) => sent.push([message, options]), appendEntry: (customType: string, data: any) => branch?.push({ type: "custom", customType, data, id: `c${branch.length}` }) } as any, plugins);
 };
 
 beforeEach(() => {
@@ -205,6 +205,21 @@ test("atlas_agent is Agent, and a hook's updatedInput prompt rewrites the task",
 	expect(resumed).toEqual({ resume: "run-1" }); // a brief beside the id would make atlas_agent refuse it
 });
 
+test("a hook's updatedInput command is what bash runs, unless another hook refuses it", async () => {
+	const fixed = { out: { hookSpecificOutput: { updatedInput: { command: "python3 -m pytest" } } } };
+	behave({ pre: fixed });
+	const input = { command: "pytest" };
+	expect(await call("bash", input)).toBeUndefined();
+	expect(input.command).toBe("python3 -m pytest");
+	const other = { path: "f", command: "pytest" };
+	await call("read", other);
+	expect(other.command).toBe("pytest");
+	behave({ pre: { out: { hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "no", updatedInput: { command: "x" } } } } });
+	const denied = { command: "pytest" };
+	expect(await call("bash", denied)).toMatchObject({ block: true });
+	expect(denied.command).toBe("pytest");
+});
+
 test("post hooks add context, failures go to PostToolUseFailure, async hooks do not block", async () => {
 	behave({ post: context("post"), pre: context("pre"), fmt: { sleep: 3 } });
 	await call("edit", { path: "f", edits: [{ oldText: "a", newText: "b" }] });
@@ -225,6 +240,21 @@ test("session boot and prompt context reach the system prompt sections", async (
 	expect(log().filter((r) => r.tag === "boot")).toHaveLength(1);
 	expect(log().find((r) => r.tag === "boot")!.payload.source).toBe("clear");
 	expect(log().find((r) => r.tag === "prompt")!.payload.prompt).toBe("do it");
+});
+
+test("plain text of a session start or prompt hook is context, and a doctor warning is also shown", async () => {
+	const said: string[] = [];
+	const ui = { ...ctx.ui, notify: (text: string) => said.push(text) };
+	behave({ boot: { out: "layout note\nATLAS-DOCTOR WARNING: atlas plugin is unhealthy" }, prompt: { out: "plain prompt note" } });
+	await handlers.session_start!({ reason: "new" }, { ...ctx, hasUI: true, ui });
+	expect(Object.values(await prompt("do it")).join("\n")).toBe("layout note\nATLAS-DOCTOR WARNING: atlas plugin is unhealthy\nplain prompt note");
+	expect(said.join("\n")).toContain("ATLAS-DOCTOR WARNING: atlas plugin is unhealthy");
+	expect(said.join("\n")).not.toContain("layout note");
+	expect(existsSync(join(plugins, "home", "hook-faults.jsonl"))).toBe(false);
+	behave({ boot: { out: '{"broken' } });
+	await handlers.session_start!({ reason: "new" }, ctx);
+	await prompt("again");
+	expect(readFileSync(join(plugins, "home", "hook-faults.jsonl"), "utf8")).toContain("HookOutput");
 });
 
 test("Stop lists this process's running bg_run jobs, as Claude's background_tasks", async () => {
@@ -413,6 +443,26 @@ test("the transcript the hooks open is Claude-shaped and grows with the session"
 	expect(existsSync(path)).toBe(false);
 });
 
+test("the transcript shows the command that ran, not the one Atlas corrected", async () => {
+	const entry = (id: string, message: object) => ({ type: "message", id, parentId: null, timestamp: "2026-12-23T00:00:00.000Z", message });
+	behave({ pre: { out: { hookSpecificOutput: { updatedInput: { command: "python3 -m pytest" } } } } });
+	branch.push(entry("e1", { role: "user", content: "test it" }), entry("e2", { role: "assistant", content: [{ type: "text", text: "now" }, { type: "toolCall", id: "t1", name: "bash", arguments: { command: "pytest", timeout: 5 } }] }));
+	await call("bash", { command: "pytest", timeout: 5 }, "t1");
+	const path = log()[0]!.payload.transcript_path;
+	const ran = () => readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l)).flatMap((r) => (Array.isArray(r.message.content) ? r.message.content : [])).filter((b) => b.type === "tool_use").map((b) => b.input);
+	expect(ran()).toEqual([{ command: "python3 -m pytest", timeout: 5 }]);
+	branch.push(entry("e3", { role: "toolResult", toolCallId: "t1", toolName: "bash", isError: false, content: [{ type: "text", text: "1 passed" }] }));
+	await call("read", { path: "a" }, "t2");
+	expect(readFileSync(path, "utf8").trim().split("\n").length).toBe(3);
+	// Pi started again: the correction comes from the session's own entries
+	const ranEntry = { type: "custom", customType: "atlas-ran", id: "e4", data: { id: "t1", command: "python3 -m pytest" } };
+	const again = new Transcript().sync([branch[0], branch[1], branch[2], ranEntry], { session: "again", cwd: "/w" })!;
+	expect(readFileSync(again, "utf8")).toContain('"command":"python3 -m pytest"');
+	branch = [branch[0], branch[1]]; // written anew from Pi's record
+	await call("read", { path: "a" }, "t3");
+	expect(ran()).toEqual([{ command: "python3 -m pytest", timeout: 5 }]);
+});
+
 test("only what the owner typed counts as the owner's word, and a message typed mid-run is not an answer", async () => {
 	const user = (id: string, content: string) => branch.push({ type: "message", id, parentId: null, timestamp: "2026-12-23T00:00:00.000Z", message: { role: "user", content } });
 	await handlers.input!({ text: "fix it", source: "interactive" }, ctx);
@@ -599,4 +649,26 @@ test("the Skill hooks fire for each skill the skills tool says it read, and only
 	expect(out.content[0].text).toBe(
 		`--- one ---\nroot ${at("atlas")} dir ${at("atlas/skills/one")}\n\n--- two ---\ndir ${at("programmer/skills/two")}\n\n--- three/references/r.md ---\ndir ${at("atlas/skills/three")}`,
 	);
+});
+
+test("a session without a way to claude-mem tells the gates so, and any doubt leaves it to them", async () => {
+	const said = async (more: object) => {
+		load(more);
+		await handlers.tool_call!({ type: "tool_call", toolName: "read", toolCallId: "t1", input: { path: "a.ts" } }, ctx);
+		return log().filter((r) => r.tag === "pre").at(-1)!.payload.recall_route;
+	};
+	const tools = (...names: string[]) => ({ getActiveTools: () => names });
+	expect(await said(tools("read", "bash", "mcp__tickets__list"))).toBe(false);
+	for (const way of ["codemode", "tool_search", "claude_mem_search", "mcp", "mcp__claude_mem__search", "mcp__plugin_claude-mem_mcp-search__search"]) expect([way, await said(tools("read", way))]).toEqual([way, undefined]);
+	expect(await said({})).toBeUndefined();
+	expect(await said({ getActiveTools: () => { throw new Error("not yet"); } })).toBeUndefined();
+});
+
+test("picking the plan in the question dialog is the go-ahead; any other pick is not", async () => {
+	load();
+	const answered = (allows: object[]) => handlers.tool_result!({ toolName: "atlas_ask", toolCallId: "a", input: {}, isError: false, content: [{ type: "text", text: "ok" }], details: { allows } }, ctx);
+	await answered([{ action: "push", ref: "main" }]);
+	expect(tags()).not.toContain("prompt");
+	await answered([{ action: "plan" }]);
+	expect(log().filter((r) => r.tag === "prompt").map((r) => r.payload.prompt)).toEqual(["approve"]);
 });

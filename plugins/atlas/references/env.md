@@ -23,7 +23,7 @@ Defaults for toggles come from the knob registry in `scripts/atlas_control.py` (
 | `ATLAS_HINDSIGHT_RECALL_CHARS` | 900 | 200 to 6000 | Cap on the recalled block per prompt (scripts/atlas_hindsight.py). |
 | `ATLAS_HINDSIGHT_TIMEOUT_S` | 2.5 | seconds | Per-prompt recall timeout (scripts/atlas_hindsight.py). |
 | `ATLAS_HINDSIGHT_SYNC_MAX` | 40 | 1 to 500 | Records saved per Stop; the rest go at the next Stop (scripts/atlas_hindsight.py). |
-| `ATLAS_HOME` | ~/.atlas | directory path | Atlas state directory: atlas.db, memory/, settings.json, crew seals, provider-health.json. Read in hooks/session_boot_core.py:62 and most scripts. |
+| `ATLAS_HOME` | ~/.atlas | directory path | Atlas state directory: atlas.db, memory/, settings.json, crew seals, provider-health.json. Read in hooks/session_boot_core.py and most scripts. |
 | `ATLAS_HOOKSTATE_DIR` | derived from state dir | directory path | Overrides where hook-guard state files live (scripts/atlas_hook_guard.py:78). |
 | `ATLAS_OMP_PLUGINS_DIR` | omp plugins dir | directory path | Where atlas-doctor looks for omp plugins (scripts/atlas_doctor.py:990). |
 | `ATLAS_PLUGINS_DIR` | Claude plugins dir | directory path | Where atlas-doctor looks for installed Claude plugins (scripts/atlas_doctor.py:29). |
@@ -37,7 +37,7 @@ Defaults for toggles come from the knob registry in `scripts/atlas_control.py` (
 
 | Name | Default | Values | Effect |
 |---|---|---|---|
-| `ATLAS_HARNESS` | auto-detected | claude, omp, codex | Forces the host harness; several gates branch on omp (scripts/atlas_harness.py:34, hooks/session_boot_core.py:253). |
+| `ATLAS_HARNESS` | auto-detected | claude, omp, codex | Forces the host harness; several gates branch on omp (scripts/atlas_harness.py:34, hooks/session_boot_core.py). |
 | `ATLAS_SESSION_ID` | unset | session id string | Fallback lead session id after CLAUDE_CODE_SESSION_ID and CLAUDE_SESSION_ID (scripts/atlas_mux.py:2643). |
 | `ATLAS_TOOLKIT_LOAD` | unset | omp | Set to omp when the toolkit is loaded by omp; changes tripwire routing (hooks/dispatch_tripwire_core.py:916). |
 
@@ -62,11 +62,11 @@ Defaults for toggles come from the knob registry in `scripts/atlas_control.py` (
 | `ATLAS_GATE_HEADER` | on | on, off | Require a final reply to start with the ATLAS status header line. Off skips that one completion-gate check. Read at hooks/completion_gate_core.py:2010. |
 | `ATLAS_GATE_PHASES` | on | on, off | After code shipped, require the board to cover the required todo phases. Off skips that one completion-gate check. Read at hooks/completion_gate_core.py:2011. |
 | `ATLAS_GATE_REPORT` | on | on, off | Block a worker's final message when it is not the fixed report container. Read at hooks/worker_report_gate_core.py:324. |
-| `ATLAS_GATE_RERUN` | on | off disables | Completion gate re-runs the test command itself; off restores trusting the transcript (hooks/gate_rerun.py:49). |
+| `ATLAS_GATE_RERUN` | on | off disables | Completion gate re-runs the test command itself; off restores trusting the transcript. Plain variables in front of the command (`NO_COLOR=1`, `CI=1`, `env -u NO_COLOR`, `ATLAS_*`) are kept (hooks/gate_rerun.py:49). |
 | `ATLAS_GATE_RERUN_TIMEOUT` | 90 | seconds | Cap on the gate's test re-run (hooks/gate_rerun.py:50). |
 | `ATLAS_GATE_WATCH` | on | off disables | Gate (w): blocks while a running team is unwatched (hooks/completion_gate_core.py:3705). |
-| `ATLAS_GIT_AUTOCLEAN` | on | on, off | Let session start launch a detached local git clean when the last clean is older than the policy auto_clean_hours. It never runs git itself and never cleans remotes. Off disables only that boot-time clean; ATLAS_GIT_GUARD=off is the separate guard switch. Read at hooks/session_boot_core.py:1041. |
-| `ATLAS_GIT_GUARD` | on | off disables | Git guard hook and prune at session start (hooks/git_guard.py:376, hooks/session_boot_core.py:909). |
+| `ATLAS_GIT_AUTOCLEAN` | on | on, off | Let session start launch a detached local git clean when the last clean is older than the policy auto_clean_hours. It never runs git itself and never cleans remotes. Off disables only that boot-time clean; ATLAS_GIT_GUARD=off is the separate guard switch. Read at hooks/session_boot_core.py. |
+| `ATLAS_GIT_GUARD` | on | off disables | Git guard hook and prune at session start (hooks/git_guard.py:376, hooks/session_boot_core.py). |
 | `ATLAS_INLINE_SIMPLE` | on | off gates it | `ATLAS_MODE=team` only. Lets the lead do simple inline work without a dispatch (hooks/dispatch_tripwire_core.py:841). |
 | `ATLAS_INLINE_READ_LIMIT` | 12 | number, 0 disables | `ATLAS_MODE=team` only. How many read-only inline calls (Read, Grep, Glob, read-only shell) the lead may make since its last dispatch before the next is denied with a spawn-an-explorer-seat route. docs/, .atlas/, git, atlas scripts and test runs never count (hooks/dispatch_tripwire_core.py `_read_limit`). |
 | `ATLAS_MANDATES` | on | on, off | Remind the session to recall prior work and nudge once before a git commit. Off silences both. Read at hooks/bash_advisor.py:283. |
@@ -105,7 +105,9 @@ Defaults for toggles come from the knob registry in `scripts/atlas_control.py` (
 | `ATLAS_COLONY_TRANSPORT` | tmux | tmux, claude-bg | How colony workers are launched. The default is tmux when installed, else claude-bg. Read at scripts/atlas_mux.py:257. |
 | `ATLAS_GATE_COLONY` | on | on, off | Require a run with two or more workers to have used its colony channel. Off skips that one completion-gate check. Read at hooks/completion_gate_core.py:2012. |
 | `ATLAS_IRC_CHANNEL` | #team | channel name | Default IRC bus channel (scripts/atlas_irc.py:596). |
-| `ATLAS_ISOLATION` | auto | auto, shared, worktree | Per-team isolation mode (scripts/atlas_mux.py:2306). |
+| `ATLAS_ISOLATION` | auto | auto, shared, worktree | Per-team isolation mode; auto and shared keep a team with two or more editors in one checkout with file leases, worktree gives each editor a worktree and branch (scripts/atlas_mux.py resolve_isolation). |
+| `ATLAS_TEAM_ID` | unset | team id | Set by atlas_mux run-worker in each team worker; with `ATLAS_WORKER_NAME` it turns on the team file-lease guard (hooks/team_lease_guard.py). |
+| `ATLAS_TMUX_BIN` | unset | path to tmux, off | tmux to use when it is not on PATH; otherwise the usual install folders are searched; `off` looks on PATH only (scripts/atlas_env.py find_tmux). |
 | `ATLAS_LEAD_AGENT` | unset | any non-empty | Marks the lead agent for the mux tasks mirror (scripts/atlas_mux.py:1249). |
 | `ATLAS_LEAD_IDLE_TTL` | 7200 | number | A lead channel with no exit code and no activity for this long is treated as a crashed session. Read at scripts/atlas_todo.py:1245; default LEAD_IDLE_TTL_S = 7200. |
 | `ATLAS_LEAD_NAME` | unset | name | Lead's board name; set by the launcher (scripts/atlas_launch.py:133, scripts/atlas_mux.py:1284). |
@@ -228,6 +230,11 @@ Defaults for toggles come from the knob registry in `scripts/atlas_control.py` (
 | `ATLAS_ASCII` | off | 1 | Plain ASCII glyphs in the mod (mod/ui/marks.ts). |
 | `ATLAS_CARD` | on | off | Starts with the card above the prompt hidden; `/atlas show` brings it back (mod/host/hooks.ts, omp/panel.ts). |
 | `ATLAS_MOD` | on | off | The mod in Claude Code: off draws nothing (mod/host/hooks.ts, scripts/doctor_display_checks.py). |
+| `ATLAS_GLYPHS` | auto | on, off | Pi: round buttons and icons from a Nerd Font; unset, on in Ghostty, kitty and WezTerm (pi/look.ts). |
+| `ATLAS_PI_TOOLS`, `ATLAS_PI_THEME` | on | off | Pi: one line of pills for each request, the tuning of Pi's default theme (pi/README.md). |
+| `ATLAS_PI_SETTINGS`, `ATLAS_PI_ASK` | on | off | Pi: the settings screen (`/atlas-settings`) and the question dialog (`atlas_ask`). |
+| `ATLAS_PI_THINKING` | off | on | Pi: keeps the model's thinking in the conversation. |
+| `ATLAS_PI_PROGRESS` | off | on | Pi: the plan in the progress bar of Ghostty and kitty (pi/working.ts). |
 | `ATLAS_REDUCED_MOTION` | off | 1 | No spinner and no moving light in the panels (mod/ui/marks.ts). |
 | `ATLAS_STATUSLINE_CONFIG` | ~/.atlas/statusline.json | file path | Statusline config file (scripts/atlas_statusline.py:205). |
 | `ATLAS_THEME` | auto | light, dark, auto | Colours of the panels; unset, Pi and omp follow their own theme and Claude Code follows COLORFGBG (mod/host/feed.ts, omp/live-panel.ts, pi/header.ts). |
@@ -242,7 +249,7 @@ Defaults for toggles come from the knob registry in `scripts/atlas_control.py` (
 | `ATLAS_LEAN_SHELL` | on | on, off | omp routes bash commands through lean-ctx. Read at omp/shell-route.ts:94. |
 | `ATLAS_PROC_STDIN` | unset | pipe name | Internal: stop-bridge child stdin channel (omp/proc.ts:39). |
 | `ATLAS_PROC_STDOUT` | unset | pipe name | Internal: stop-bridge child stdout channel (omp/proc.ts:40). |
-| `ATLAS_STATUSLINE` | on | off | omp usage statusline (omp/index.ts:785). |
+| `ATLAS_STATUSLINE` | on | off | usage statusline on omp (omp/index.ts:791) and Pi (pi/footer.ts). |
 | `ATLAS_STOP_BRIDGE` | on | on, off | omp's session-end bridge records the finished session. Off disables only that bridge. Read at omp/stop-bridge.ts:397. |
 | `ATLAS_STYLE` | on | on, off | omp injects the atlas output style into its prompt. Read at omp/style.ts:259. |
 | `ATLAS_WORKER_MAX_TOKENS` | 32000 | number | Atlas workers have any larger max_tokens request lowered to this. It is never raised. |
@@ -267,12 +274,12 @@ Defaults for toggles come from the knob registry in `scripts/atlas_control.py` (
 | `ATLAS_CHRONICLE` | on | on, off | Record what kind of work each session was, so atlas-doctor can mine patterns across sessions. |
 | `ATLAS_CONNECTOR_WATCH` | on | on, off | Warn in-session when a connector call fails because its credentials are missing or stale, instead of reporting a permissions problem. |
 | `ATLAS_DASHBOARD` | off | on, off | When on, each new session launches this dashboard if it is not already running. Off (the default) means the dashboard starts only when you run it yourself (`atlas_dashboard.py ensure` or `serve`). On launches it at every session start. Sessions in scratch or temp directories never start the shared dashboard either way. |
-| `ATLAS_DOCS_REPAIR` | on | on, off | At session start, notice a project that has no docs/ tree. Off skips the check and its notice. Read at hooks/session_boot_core.py:1146. |
+| `ATLAS_DOCS_REPAIR` | on | on, off | At session start, notice a project that has no docs/ tree. Off skips the check and its notice. Read at hooks/session_boot_core.py. |
 | `ATLAS_DOCTOR_HOOK_TTL_MIN` | 30 | number | Minutes a healthy atlas-doctor result is trusted before the session-start hook runs it again. 0 reruns every time. Read at scripts/atlas_doctor.py:55; default HOOK_TTL_MIN_DEFAULT = 30. |
 | `ATLAS_INGEST` | on | on, off | At session end, read the transcript into the telemetry database that feeds Overview, Activity and Health. Off leaves new sessions out of every page here. Under omp the stop bridge also checks the shell environment before it spawns the ingest. |
 | `ATLAS_MEMORY_CAPTURE` | on | on, off | At session end, save durable lessons to ~/.atlas/memory/. Never creates skills or commands. |
 | `ATLAS_SELFFIX` | 1 | on, off | Let the dashboard schedule its own self-fix runs. Only the exact value 0 disables it. Read at scripts/atlas_selffix.py:768. |
-| `ATLAS_TODO` | on | on, off | Copy the session's todo list onto the atlas board. Off stops the copy. Read at hooks/session_boot_core.py:1097. |
+| `ATLAS_TODO` | on | on, off | Copy the session's todo list onto the atlas board. Off stops the copy. Read at hooks/session_boot_core.py. |
 
 ## Doctor and maintenance
 
@@ -281,16 +288,17 @@ Defaults for toggles come from the knob registry in `scripts/atlas_control.py` (
 | `ATLAS_CONTRACT_LEARN` | on | off, 0, false, no | Contract-block lessons are learned (scripts/atlas_lessons.py:434). |
 | `ATLAS_LOOP_CHECK_S` | 570 | seconds | How long the check of a loop may run before the loop counts it as broken (scripts/atlas_rounds.py). |
 | `ATLAS_LEARN` | on | off, 0, false, no | The learning loop: failures that come back become rules, each tried against sessions without it and kept or dropped by the result (scripts/atlas_learn.py). Off also brings back the notes made from "I did not check" sentences and the cross-session contract reminders. |
+| `ATLAS_OWNER_PROOF` | unset | set by the Pi adapter | The owner's click, signed for one order and one minute (pi/owner-proof.ts), so that scripts/atlas_learn.py and atlas_moves.py can tell it from an agent's shell. Not a setting. |
 | `ATLAS_CREW_LEARN` | on | off, 0, false, no | Crew-run lessons are learned and fed back (scripts/atlas_lessons.py:65). |
 | `ATLAS_DB_RETENTION_DAYS` | unset | days | Telemetry row retention; unset keeps rows (scripts/atlas_db.py:365). |
-| `ATLAS_MAINT` | on | off disables | Session-start maintenance pass (hooks/session_boot_core.py:1133). |
+| `ATLAS_MAINT` | on | off disables | Session-start maintenance pass (hooks/session_boot_core.py). |
 | `ATLAS_RUN_EVAL` | on | off, 0, false, no | Off stops scheduled run scoring, which is itself off until `atlas_run_eval.py schedule on` (scripts/atlas_run_eval.py `_switched_off`). |
 | `ATLAS_QUALITY` | on | off, 0, false, no | Per-project quality measurements in .atlas/memory/quality.json (scripts/atlas_quality.py:78). |
 | `ATLAS_PHASE_GATE` | on | off, 0, false, no | Phase gates: ledger capture, PreToolUse denies, mux spawn check, Stop rule x (hooks/phase_gate.py:53, hooks/completion_gate_core.py:875). Read at hook start, so set it before the session starts. |
 | `ATLAS_RUN_RETENTION_DAYS` | 14 | days, or off-like value | Age after which run scratch under .atlas/.run is pruned (scripts/atlas_maint.py:56). |
 | `ATLAS_SECURITY` | off | on-like value | Opt in to the security advisory feed (scripts/atlas_security.py:51). |
 | `ATLAS_SECURITY_REFRESH_HOURS` | 12 | hours | Refresh interval of the security feed (scripts/atlas_security.py:768). |
-| `ATLAS_UPDATE_CHECK` | on | off disables | Update check at session start and in atlas-doctor (hooks/session_boot_core.py:1065, scripts/atlas_doctor.py:470). |
+| `ATLAS_UPDATE_CHECK` | on | off disables | Update check at session start and in atlas-doctor (hooks/session_boot_core.py, scripts/atlas_doctor.py:470). |
 
 ## Board
 

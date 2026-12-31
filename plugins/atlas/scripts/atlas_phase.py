@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase ledger for the atlas phase gates (docs/plans/2026-12-21-phase-gates.md sections 1-3, 11).
+"""Phase ledger for the atlas phase gates (docs/plans/2026-12-21_phase-gates.md sections 1-3, 11).
 
 One signed JSON ledger per session at <root>/.atlas/.run/phase/<sid>.json. The lead drives it through the CLI
 verbs (status, record-plan, advance, record-*, name-check, reclass); everything that must come from a real tool result or
@@ -362,6 +362,9 @@ def hook_capture_red(root, sid, exit_code, passed=0, failed=1, failures=None, to
     """Record the red run of the named check (the caller already matched cmd/key/raw and saw a nonzero exit)."""
     def fn(doc):
         doc["check"] = {**(doc.get("check") or {}), "red": _result(doc, exit_code, passed, failed, failures, tool_use_id, tail), "green": None}  # a fresh red invalidates an older green
+        art = ((doc.get("phases") or {}).get("validate") or {}).get("artifact") or {}
+        if art.get("regex_ok") and not _reason_hits(doc["check"]["red"], art.get("reason_regex")):
+            art["regex_ok"] = False  # the accepted reason was about another failure
 
     return update(root, sid, fn)
 
@@ -533,6 +536,18 @@ def _verified_finding(root, doc=None):
         for r in rows)
 
 
+def red_excerpt(red, tests=3, chars=240):
+    """The captured failure in a few lines, for the lead who has to name its reason. Redacted like the lessons."""
+    import atlas_lessons
+
+    rows = [f"{f.get('test', '')}: {f.get('text', '')}" for f in (red or {}).get("failures", [])]
+    if not rows:  # not pytest: the last lines that say something
+        rows = [ln for ln in str((red or {}).get("tail") or "").splitlines() if re.search(r"[A-Za-z]{3}", ln)]
+        rows = [ln for ln in rows if re.search(r"error|assert|expected|not ok|fail", ln, re.I)][-tests:] or rows[-tests:]
+    more = f" (and {len(rows) - tests} more)" if len(rows) > tests else ""
+    return " | ".join(atlas_lessons._redact(r.strip())[:chars] for r in rows[:tests]) + more
+
+
 def _red_text(red):
     """The captured failure a validate reason is matched against."""
     text = " ".join(str(f.get("text", "")) + " " + str(f.get("test", "")) for f in (red or {}).get("failures", []))
@@ -582,9 +597,18 @@ def _cli(verb, sid):
     return f'python3 "{os.path.join(_HERE, "atlas_phase.py")}" {verb} --session {sid}'
 
 
-def _plan_cmd(sid):
+def _plan_cmd(sid, root=None):
+    """`root`: names the test command this project is known to run (scripts/atlas_habits.py), not a placeholder."""
+    check = ""
+    if root is not None:
+        try:
+            import atlas_habits
+
+            check = atlas_habits.plan_check(root)
+        except Exception:  # noqa: BLE001 -- the placeholder is the fallback
+            check = ""
     return (_cli("record-plan", sid) + ' --claim "<cause>" '
-            '--evidence <path:line> --check "<test command>" --reason-regex "<text of the failure>"')
+            f'--evidence <path:line> --check "{check or "<test command>"}" --reason-regex "<text of the failure>"')
 
 
 _BUILD_LOOP = os.path.normpath(os.path.join(_HERE, "..", "skills", "atlas-orchestrate", "references", "build-loop.md"))
@@ -620,7 +644,7 @@ def _missing(root, doc, to_edit=False, no_code=False):
             miss.append("name-check")
         if miss:
             return "theory not fully recorded (" + ", ".join(miss) + ")", (
-                _plan_cmd(sid) if len(miss) == 3 else " and ".join(_cli(v, sid) + " ..." for v in miss))
+                _plan_cmd(sid, root) if len(miss) == 3 else " and ".join(_cli(v, sid) + " ..." for v in miss))
     elif phase == "test":
         if not check.get("red"):
             why = f" (last failing run not credited: {check['why_not']})" if check.get("why_not") else ""
@@ -638,6 +662,9 @@ def _missing(root, doc, to_edit=False, no_code=False):
         late_go = after is not None and any(g.get("kind") == "go_ahead" for g in doc.get("grants", [])[after:])
         # a regex recorded with the plan is judged here, against the red run the hook captured
         planned = art.get("reason_regex")
+        if check.get("cmd") and not check.get("red") and not owner and doc["class"] != "build" and not (_granted(doc, "validate") or late_go):
+            # the check was renamed here: nothing has failed yet under its new name, so no reason can be about it
+            return "a red run of the named check", f"run `{check.get('cmd', '<named check>')}` with the Bash tool and let it fail"
         if _granted(doc, "validate") or late_go or (
                 not owner and (doc["class"] == "build" or art.get("regex_ok") or (planned and _reason_hits(check.get("red"), planned)))):
             return None
@@ -664,7 +691,7 @@ def _missing(root, doc, to_edit=False, no_code=False):
         if not _verified_finding(root, doc):
             script = os.path.join(_HERE, "atlas_finding.py")
             return "a verified finding recorded through atlas_finding.py by a verifier seat (a signed row stamped by a token-verified verifier-<id>) or by an in-process atlas:verifier subagent (the hook notes its call); lead, implementer, hand-written or unsigned rows do not count", \
-                f'dispatch atlas:verifier (`SCOPE: verify/low`); it runs python3 "{script}" --status verified'
+                f'dispatch atlas:verifier (`SCOPE: verify/medium`); it runs python3 "{script}" --status verified'
     # docs -> done is judged by the existing Stop rules a..w, so the ledger does not block it.
     return None
 
@@ -694,7 +721,7 @@ def outstanding(root, doc, need, no_code=False):
         miss = _missing(root, {**doc, "phase": p}, to_edit=True)
         if miss and not (plan and miss[0].startswith("a validate reason")):
             out.append(miss)
-            plan = plan or miss[1] == _plan_cmd(doc["session"])
+            plan = plan or miss[1] == _plan_cmd(doc["session"], root)
     return out
 
 
@@ -912,8 +939,10 @@ def _cmd_name_check(a):
 
 def _cmd_validate(a):
     doc = _need_doc(a.root, a.session)
-    if not _reason_hits((doc.get("check") or {}).get("red"), a.reason_regex):
-        raise PhaseError("the regex does not match the captured red failure text")
+    red = (doc.get("check") or {}).get("red")
+    if not _reason_hits(red, a.reason_regex):
+        raise PhaseError("the regex does not match the captured red failure text. " + (
+            f"Captured: {red_excerpt(red)}" if red else "Nothing is captured: run the named check and let it fail"))
 
     def fn(d):
         art = d["phases"].setdefault("validate", {}).setdefault("artifact", {})

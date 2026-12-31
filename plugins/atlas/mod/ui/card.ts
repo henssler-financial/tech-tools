@@ -133,10 +133,11 @@ function workVital(v: View): Vital | undefined {
   if (live(v) || !v.toolCount) return undefined;
   return { label: 'Work', value: [run(`${v.toolCount}`, 'text'), run(v.toolCount === 1 ? ' tool call' : ' tool calls', 'faint'), ...(v.files ? [run(`  ${v.files}`, 'text'), run(v.files === 1 ? ' file' : ' files', 'faint')] : [])], act: 'open:activity' };
 }
-/** How the work looks so far: the name of the newest screenshot says what it shows. */
+/** What the newest screenshot shows, by its name. */
+export const looksName = (v: View): string => (v.looks?.newest ?? '').split('/').pop()!.replace(/\.\w+$/, '').replace(/^\d+[-_ ]*/, '').replace(/[-_]+/g, ' ');
 export function looksVital(v: View): Vital | undefined {
   if (!v.looks) return undefined;
-  const name = v.looks.newest.split('/').pop()!.replace(/\.\w+$/, '').replace(/^\d+[-_ ]*/, '').replace(/[-_]+/g, ' ');
+  const name = looksName(v);
   return { label: 'Looks', value: [run(`${v.looks.count}`, 'text'), ...(name ? [run(`  ${name}`, 'faint')] : [])], act: OPEN };
 }
 const costVital = (v: View): Vital | undefined => (v.cost === undefined ? undefined : { label: 'Cost', value: [run(`$${v.cost.toFixed(2)}`, 'text')], act: OPEN });

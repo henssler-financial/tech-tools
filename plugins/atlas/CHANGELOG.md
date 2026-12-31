@@ -1,5 +1,126 @@
 # Changelog
 
+## 19.10.0 - 2026-12-31: a statusline you set up yourself on Pi, and honest costs
+
+### Added
+- Pi: `/atlas-settings` sets up the statusline with a live preview: rows, order, place, icon, colors and animation of every item, what gives way in a narrow window, eight ready-made layouts and your own buttons. The two-column grid (meters beside the session and each provider) keeps all its rows before anything was used, and `Classic` is the older statusline with its emoji and heat bars. It also gives Bratty and Pi one of Bratty's 68 themes or your own, and changes Bratty's font, mouse, clipboard and other settings. The old Bratty config is kept as `config.before-atlas`.
+- Pi: `atlas_ask` asks in a dialog with buttons.
+
+### Fixed
+- Pi: no cost is shown while the model in use belongs to a plan. On a billed model only billed usage counts, also after a change of model or account, and an unknown price says so.
+- Pi: an answer you click counts as your approval the first time. The gates refused it until you typed it.
+- Pi: a subagent brief that names lean-ctx is no longer refused for not naming `ToolSearch`, which Pi does not have, and the refusals name tools and calls Pi has.
+- The Stop gate no longer sends back a reply that asks `DECISION NEEDED:`, or ends while a job or an agent still runs, over a header ahead of the phase ledger. `done` is held as before.
+- Pi: the update notice gives `pi update git:github.com/w159/tech-tools` in place of the Claude Code command.
+- `atlas-doctor --fix`: renaming a file or folder under `docs/` no longer replaces its plain name (`img`, `BACKLOG`) in code and prose across the project, leaves another file of the same name alone, and corrects the links inside a file that changes folder. A folder named `img` keeps its name.
+- `atlas-doctor`: the finding on low verifier coverage closes when no recent run dispatched an implementer.
+
+## 19.9.0 - 2026-12-30: a badge for everything that happens on Pi
+
+### Changed
+- Pi: every line of the conversation opens with a badge, a glyph and a name of its own and a color, all equally wide. Phases are full fills; steps, gates, checks, agents, notes and replies are tints or fills of their own. The calls between two remarks are one line for each kind, with the results as pills; a click opens a line, a step or the parts.
+- Pi's default theme uses Atlas's own green, amber, red and blue.
+
+### Added
+- `atlas-doctor` warns when Ollama runs but lacks the model Atlas asks to classify prompts (`decision-model`). Until now it fell back to its code rules without a word.
+
+### Fixed
+- Pi: everything folded opens on a click, to its last word. A tool without a drawing of its own (`ctx_execute`, MCP tools) shows its arguments and its whole output, wrapped in place of cut, and the cards of a refused reply and of a loop's round open too.
+- Pi: a word that exactly filled a line left a space at the start of the next line, or an empty line.
+- `Optimize` on Pi only polished the wording: it was told not to name a file that was not in the draft. It now writes a finished prompt by the owner's prompt optimizer rules: outcome first, no blanks to fill in, assumptions in plain sight, a way to tell that it is done. Atlas finds files whose names share words with the draft, on your machine, and sends up to 25 of the names along, so the prompt can say where to start; no file is opened. In a git project you are told when the prompt names a path that does not exist. Still one call, about 1 to 6 seconds and at most about 2 cents with Opus 5.6. Your first words also survive a failed second round, and `/optimize <request>` during a run starts on the new request.
+- Pi: with its MCP support off no tool can reach claude-mem, and the gates still asked for the search, so no edit went through.
+- Pi: a remark above its calls was cut after five lines.
+- Pi: a failed agent vanished when another one of its role came back well; a refusal by the git, fallow or claude-mem gate looked like a failed command; names like `__init__` lost their marks in a remark.
+- The Stop gate can re-run a test command with plain variables in front, such as `NO_COLOR=1 pytest -q` or `env -u CI bun test`, and sets them for that run. `PATH`, `PYTHONPATH`, tokens and other variables are still refused.
+- Pi drops no plain text of a session start or prompt hook any more. The model gets it, and a warning of the doctor is also shown to you.
+
+## 19.8.0 - 2026-12-30: a clean conversation on Pi, and Optimize always at hand
+
+### Changed
+- `Optimize` is the first button under the prompt on Pi and always there, not only from 50 characters on. After a rewrite the same button says `Undo optimize`, and once you changed the new words `My first words` brings yours back. With nothing or one word typed it says what it needs. When the model fails, refuses, or leaves out a file, a link or most of a long paste, your words stay and it says why. Also `/optimize <request>`.
+- A finished request on Pi is one line above the answer: what was read, run and edited, and how the checks went. While Atlas works, the calls between two remarks are one such line under the remark, and older ones gather above it. Blue is looking, violet is changing, teal is another agent, grey is routine, and green, amber and red are only for how it went. Click a line for the steps, a step for all of it.
+- A failure on Pi says why in up to three lines while it is the last thing that happened, and is gone once the same thing worked, also later in the request. A check that still fails stays red. Nothing found, a program that is not installed and a request you stopped are no longer called failures.
+- A check on Pi is told as it was: amber `Tests: result unclear` when a pipe or a loop hides how it went, `No tests ran`, and grey `5 tests passed before the last edit` once the code changed after it. The results of mocha, Go, Playwright and unittest are read too.
+- The row above the prompt on Pi says what runs in words (`Running the tests`), once. The model's thinking, its remarks between steps and replaced replies fold away with the work, except a question or a warning to you; ctrl+t brings thinking back, `ATLAS_PI_THINKING=on` keeps it.
+- Every option of a question on Pi has a button in windows of any width, and a reply that says `DECISION NEEDED` gets them without a question mark. A numbered list beside a question that asks for no choice no longer does.
+
+### Added
+- Home on Pi shows which Atlas version runs. When `pi update` brought a newer one while Pi was open, `Load Atlas <version>` above the prompt loads it.
+
+### Fixed
+- After `/reload`, `/new` or `/resume` in one Pi, the background behind a dialog stayed bright and a lit button could stay lit.
+
+## 19.7.0 - 2026-12-29: Optimize your prompt, and one line of pills for tool calls on Pi
+
+### Added
+- `Optimize` on Pi, right of `Hide panel`: once the prompt has 50 characters, a click has the model in use rewrite it in place. Nothing is sent, undo brings yours back, and what you type meanwhile is kept. Off: `ATLAS_PI_OPTIMIZE=off`.
+- Buttons above the prompt on Pi for the work at hand: pick up tasks an earlier session left open, review the changes or the last commit, write its missing tests, refactor its longest file.
+- Background jobs on Pi (`bg_run`, `bg_delegate`, Fusion) show while they run: name, time and the last line printed, in the side panel, the Activity tab and `/atlas-agents`, where you can read the output as it comes.
+
+### Changed
+- Tool calls on Pi fold into one line of colored pills between two replies: what was read, run and edited, the plan, and the test result. Click the line for the steps, a step for all of it. Commands show without folders, redirects and long paths, scripts without their code.
+- A failure or a held back call on Pi says why while it is the last thing that happened, and stays as a count until the same thing worked. A narrow window drops other pills first. Tests count as passed only when nothing in the command could hide a failure.
+- Agents on Pi show their result as a pill, without the brief or Markdown marks. The phase label has a color for finding out, making and proving. The empty "Thinking..." lines are gone.
+- MCP calls on Pi are pills like any other step, named by the tool they reach. "Atlas sent the reply back" is one line: a pill and the first thing it wants. `ctrl+o` shows the rest.
+- The buttons above the prompt on Pi are there whenever Atlas is at rest. They used to vanish when nothing was urgent.
+- `Bump and release` also shows for uncommitted changes, finds changelogs outside the top folder, names the ones the last release wrote in, and asks before it pushes to a protected branch, tags or publishes.
+
+### Fixed
+- `ATLAS_TMUX_BIN=off` makes Atlas look for tmux on `PATH` only.
+- Pi no longer says "Paused" and "Nothing runs now" while a background job runs. It says "Running in the background", with the job's clock.
+- `Ask my model` in `/atlas-learn` failed with HTTP 400 on models that refuse a request with thinking turned off. It now asks for low thinking.
+
+## 19.6.0 - 2026-12-29: Atlas owns the outcome
+
+### Changed
+- Atlas takes your message as the outcome you want: before the first edit it lists what must exist when you would call it finished (your words, the project's own rules, the same fault in sibling places, stored data, docs, a test), uses the result the way you would, and settles small open details itself. It asks only when a wrong guess is expensive or hard to take back. Blind reviewers, one real model, four jobs: a draft got 8.3 of 10 against 7.1 for the Atlas before it, on jobs that were new to it. The released wording got 7.8 against 6.7 for 19.4.4 on the same jobs, better in all 8 reviews ([audit](../../docs/audits/2026-12-29_duet-habits/README.md)). It is slower: in the two rounds where both ran, about seven times as long as no Atlas (52 and 57 minutes a job against 7 and 8).
+- The verifier attacks the finished change against your own words, most serious first, instead of confirming one claim. It rejects only for faults you would meet, and one job gets at most three verifiers.
+- The closing message says what is true now, what behaves differently and what is yours to do. It leaves out gates, phases and setup, and no longer asks whether to commit work you did not ask to commit.
+
+### Fixed
+- The test gate no longer locks up: a newer failing run replaces the old one, a reason that does not fit is told right after the run, and the refusal shows the failure it compared with. A reason accepted for one failure does not cover a later, different one, and a check renamed at that step needs its own failing run. Before, one of six jobs with a real model ended there with nothing delivered.
+- The results of Node's built-in test runner are read, so such a project can reach `done`.
+- The rule on names in `docs/` judges only files named since the session started, not your own older ones.
+- A verifier that rejects may finish with a failing run as its evidence, and its instructions hold the form of its report, so the first one is no longer sent back.
+
+### Added
+- Bench (repo): `tools/atlas-lab/scripts/habits_bench.py` runs the same short messages in the real Claude Code or Pi without Atlas, with a page of rules and with any Atlas version, checks the results with tests the agent never saw, and has them reviewed blind.
+
+## 19.5.0 - 2026-12-29: a tmux team works in your checkout
+
+### Changed
+- A tmux team works in your checkout instead of a copy and a branch per editor. The first member to edit a file holds it, and a peer gets it once the holder has finished or has left it alone for 10 seconds. Two members adding to one file, a real model, two runs: 5 of 5 checks passed both times, against 2 of 5 and a branch left to merge by hand before ([audit](../../docs/audits/2026-12-29_shared-checkout-teams.md)). `ATLAS_ISOLATION=worktree` brings the copies back.
+- The verifier of a team checks everyone's work together: in 12 of 13 scripted jobs it saw the finished result pass, against 2 of 13 when it started before the branches were merged.
+
+### Added
+- `atlas_mux.py lease --team T [--path P --wait S]` lists who holds which file, or waits for one.
+- In a team seat, `git stash`, `reset --hard`, `clean -f`, `checkout`, `switch` and `restore` are refused when they would throw away a peer's or your unsaved work.
+
+### Fixed
+- tmux is found when the app was opened without a shell `PATH`, such as from the Dock: `ATLAS_TMUX_BIN`, then the usual install folders. Before, such a team ran without tmux.
+- The README's team preview command works again: it was refused because both editors shared one task.
+
+## 19.4.4 - 2026-12-29: a new interface on Pi, and Atlas learns how each project works
+
+### Added
+- What Atlas learns now changes what it does in a project (`atlas_habits.py`): the session starts with the project's own checks and says when to run which by how long they take, the phase gate names its test command, a commit that leaves out a file that usually changes too is told, and on Pi a test, lint or language program that this machine does not have is started the way that works.
+- A failure of the machine, or one that two projects had, gets one rule for all projects. In the real Pi, a project opened for the first time made a mistake another project had made in 0 of 10 sessions; without this it was 10 of 10 (scripted model that ignores advice). Until a second project has it, others see a hash.
+- Quick buttons on Pi follow the moment and what you do (`atlas_moves.py`): what you use at a moment comes first, what you never use rests, a request you typed three times becomes a button, and what you keep adding to a button's words is added for you. New ones: resolve conflicts, update the files that usually go along, the full check, push.
+- `atlas_learn.py off|on checks|along|correct|buttons`, and `drop` or `undo` for a learned button or a rule for all projects (`e:<id>`).
+
+### Changed
+- Pi has a new interface. A side panel holds the facts (state, plan, agents, changes and whether they are checked, screenshots of the work, usage), one row says what happens this second, each tool call takes one line, and the buttons follow how the turn ended: the answers a reply offers, a way out of an error, or the next move. 19 widgets that repeated each other are gone; what they said is in the panel or one click away. Six blind critics chose it over 19.3.0 in every moment (7.1 to 7.9 against 2.9 to 3.6).
+- Atlas's screens on Pi (home, commands, quick actions, proof, agents, learning, board) share one frame, close with a click and print no keys. Narrow windows, light themes, tmux, `NO_COLOR` and plain ASCII have their own layouts.
+- `ATLAS_CARD=off` closes the side panel on Pi, `ATLAS_GLYPHS` chooses round buttons and icons, `ATLAS_PI_THEME=off` leaves Pi's colors alone, and `ATLAS_PI_PROGRESS=on` shows the plan in the terminal's own progress bar.
+
+### Fixed
+- A hook started by a test with `ATLAS_ANALYTICS_TEST=1` started a detached usage sender at session start, which now and then broke the test.
+- A finished team stayed open for good when tmux did not record its panes' time of death, as it does on a busy machine.
+- A program that only prints "x: command not found" and goes on no longer counts as a command that cannot run.
+
+### Security
+- Orders about what was learned are taken only from a click, which Pi signs, or from a terminal with no agent above it.
+
 ## 19.4.1 - 2026-12-29: the doctor stops counting gate refusals as failures
 
 ### Fixed

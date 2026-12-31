@@ -10,7 +10,7 @@ import { ago, amount, clock } from './words';
 export const TABS = ['overview', 'plan', 'agents', 'checks', 'activity'] as const;
 export type Tab = (typeof TABS)[number];
 const NAME: Record<Tab, string> = { overview: 'Overview', plan: 'Plan', agents: 'Agents', checks: 'Checks', activity: 'Activity' };
-export interface BoardSize { cols: number; rows: number; tab: Tab; /** First body row shown. */ scroll: number; /** Draw a Close chip. */ close?: boolean; /** Take every row, also the ones the tab does not need (a pane, a full screen). */ fill?: boolean }
+export interface BoardSize { cols: number; rows: number; tab: Tab; /** First body row shown. */ scroll: number; /** Draw a Close chip. */ close?: boolean; /** Take every row, also the ones the tab does not need (a pane, a full screen). */ fill?: boolean; /** The host draws the title and the way out: tabs and content only. */ bare?: boolean }
 export interface Board { lines: Line[]; /** The scroll that was drawn, clamped to the content. */ scroll: number; /** Rows of content below the fold. */ below: number }
 
 const head = (label: string, note: Line, cols: number): Line => ends([bold(label, 'sub')], note, cols);
@@ -133,8 +133,9 @@ function checksTab(v: View, cols: number): Line[] {
   return out;
 }
 
-function activityTab(v: View, cols: number): Line[] {
-  const out: Line[] = [head('Tool calls', [run(v.toolCount ? `${v.toolCount} this turn` : '', 'faint')], cols)];
+function activityTab(v: View, cols: number, ui: Ui): Line[] {
+  const out: Line[] = v.jobs.length ? [head('Running in the background', [run(String(v.jobs.length), 'faint')], cols), ...v.jobs.map((j) => agentLine(j, cols, ui)), []] : [];
+  out.push(head('Tool calls', [run(v.toolCount ? `${v.toolCount} this turn` : '', 'faint')], cols));
   if (!v.tools.length) out.push(empty('Each tool call shows here with its target and time.'));
   for (const t of [...v.tools].reverse().slice(0, 30)) {
     const took = t.endedAt === undefined ? 'running' : t.endedAt - t.at >= 1000 ? clock((t.endedAt - t.at) / 1000) : '';
@@ -172,7 +173,7 @@ export function board(v: View, size: BoardSize, ui: Ui): Board {
   const inner = Math.max(8, size.cols - 2 * pad);
   const at = (l: Line): Line => [gap(pad), ...fit(l, inner), gap(pad)];
   const right: Line = [...statusText(v, ui), ...(size.close && ui.mouse ? [gap(2), chip('Close', 'close', ui)] : [])];
-  const top: Line[] = [
+  const top: Line[] = size.bare ? [at(tabLine(v, size.tab, inner, ui)), at([])] : [
     topLine(v, size.cols, ui),
     at(ends([{ ...mark(ui), act: undefined }, gap(2), bold(v.headline)], right, inner)),
     at([]),
